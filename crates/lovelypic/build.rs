@@ -17,10 +17,15 @@ fn build_wechat_qr() {
     use std::{env, path::PathBuf, process::Command};
 
     println!("cargo:rerun-if-changed=native/wechat");
-    // Share the pinned, release-only native runtime between Cargo profiles.
-    // OUT_DIR is <target>/<profile>/build/<package-hash>/out.
+    // Cargo can put the package and its hash in one or two directories.
+    // Anchor at <target>/<profile>/build so both profiles share target/wechat.
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let cache = out.ancestors().nth(4).unwrap().join("wechat");
+    let cache = out
+        .ancestors()
+        .find(|dir| dir.ends_with("build"))
+        .and_then(|dir| dir.parent()?.parent())
+        .expect("Cannot locate Cargo target directory for the WeChat QR runtime")
+        .join("wechat");
     let tool = cc::windows_registry::find_tool("x86_64-pc-windows-msvc", "cl.exe")
         .expect("The WeChat QR build requires Visual Studio C++ tools");
     let jobs = env::var("NUM_JOBS")
