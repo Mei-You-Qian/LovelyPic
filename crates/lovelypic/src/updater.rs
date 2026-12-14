@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_OWNER: &str = "Tokeii0";
-pub const GITHUB_REPO: &str = "LovelyPNG";
-pub const GITHUB_REPO_URL: &str = "https://github.com/Tokeii0/LovelyPNG";
-pub const GITHUB_RELEASES_URL: &str = "https://github.com/Tokeii0/LovelyPNG/releases";
+pub const GITHUB_REPO: &str = "LovelyPic";
+pub const GITHUB_REPO_URL: &str = "https://github.com/Tokeii0/LovelyPic";
+pub const GITHUB_RELEASES_URL: &str = "https://github.com/Tokeii0/LovelyPic/releases";
 
 const MAX_API_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOWNLOAD_ASSET_BYTES: u64 = 512 * 1024 * 1024;
@@ -915,7 +915,7 @@ mod winhttp_client {
 // Public GitHub update check, download, and self-update functions
 // ---------------------------------------------------------------------------
 
-/// Queries GitHub Releases for `Tokeii0/LovelyPNG` and compares against `CURRENT_VERSION`.
+/// Queries GitHub Releases for `Tokeii0/LovelyPic` and compares against `CURRENT_VERSION`.
 #[cfg(windows)]
 pub fn check_github_updates(include_prereleases: bool) -> Result<UpdateCheckOutcome, String> {
     let api_headers = [
@@ -1402,11 +1402,11 @@ mod tests {
         assert_eq!(CURRENT_VERSION, "0.0.7");
         assert!(is_newer_version("0.0.6", CURRENT_VERSION));
         assert_eq!(GITHUB_OWNER, "Tokeii0");
-        assert_eq!(GITHUB_REPO, "LovelyPNG");
-        assert_eq!(GITHUB_REPO_URL, "https://github.com/Tokeii0/LovelyPNG");
+        assert_eq!(GITHUB_REPO, "LovelyPic");
+        assert_eq!(GITHUB_REPO_URL, "https://github.com/Tokeii0/LovelyPic");
         assert_eq!(
             GITHUB_RELEASES_URL,
-            "https://github.com/Tokeii0/LovelyPNG/releases"
+            "https://github.com/Tokeii0/LovelyPic/releases"
         );
     }
 
@@ -1522,14 +1522,14 @@ mod tests {
             "tag_name": "v0.0.2",
             "name": "LovelyPic 0.0.2",
             "body": "Bug fixes and updater support.",
-            "html_url": "https://github.com/Tokeii0/LovelyPNG/releases/tag/v0.0.2",
+            "html_url": "https://github.com/Tokeii0/LovelyPic/releases/tag/v0.0.2",
             "published_at": "2026-12-09T00:00:00Z",
             "draft": false,
             "prerelease": false,
             "assets": [
                 {
                     "name": "LovelyPic-0.0.2-windows-x64.exe",
-                    "browser_download_url": "https://github.com/Tokeii0/LovelyPNG/releases/download/v0.0.2/LovelyPic-0.0.2-windows-x64.exe",
+                    "browser_download_url": "https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.2/LovelyPic-0.0.2-windows-x64.exe",
                     "size": 12345678
                 }
             ]
@@ -1554,7 +1554,7 @@ mod tests {
                 "tag_name": "v0.0.3-rc.1",
                 "name": "",
                 "body": null,
-                "html_url": "https://github.com/Tokeii0/LovelyPNG/releases/tag/v0.0.3-rc.1",
+                "html_url": "https://github.com/Tokeii0/LovelyPic/releases/tag/v0.0.3-rc.1",
                 "published_at": "2026-12-10T00:00:00Z",
                 "draft": false,
                 "prerelease": true,
@@ -1596,7 +1596,7 @@ mod tests {
     #[test]
     fn url_and_proxy_normalization_works() {
         let parsed = parse_http_url(
-            "https://api.github.com/repos/Tokeii0/LovelyPNG/releases?per_page=5",
+            "https://api.github.com/repos/Tokeii0/LovelyPic/releases?per_page=5",
         )
         .expect("parse github url");
         assert!(parsed.is_https);
@@ -1604,7 +1604,7 @@ mod tests {
         assert_eq!(parsed.port, 443);
         assert_eq!(
             parsed.path_and_query,
-            "/repos/Tokeii0/LovelyPNG/releases?per_page=5"
+            "/repos/Tokeii0/LovelyPic/releases?per_page=5"
         );
 
         assert_eq!(

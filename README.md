@@ -1,28 +1,46 @@
 <p align="center">
-  <img src="crates/lovelypic/assets/logo.png" alt="LovelyPic Logo" width="144" />
+  <img src="crates/lovelypic/assets/logo.png" alt="LovelyPic" width="120" />
 </p>
 
 <h1 align="center">LovelyPic</h1>
 
 <p align="center">
-  <strong>本地图像取证、隐写分析、二维码解析与 PNG 编辑修复工具</strong><br />
-  <em>A native Rust + GPUI desktop studio for image forensics, steganography analysis, QR decoding, and PNG editing and repair.</em>
+  在本地检查图片来源、复核 AI 生成线索、分析隐写、识别二维码，或修复损坏的 PNG。<br />
+  <em>A desktop toolkit for image forensics, steganography, QR decoding and PNG repair.</em>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Tokeii0/LovelyPNG/releases">
-    <img src="https://img.shields.io/github/v/release/Tokeii0/LovelyPNG?include_prereleases&style=flat-square&color=f472b6" alt="Releases" />
-  </a>
-  <img src="https://img.shields.io/badge/Build-v0.0.7-ec4899?style=flat-square" alt="v0.0.7" />
-  <img src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust" alt="Rust" />
-  <img src="https://img.shields.io/badge/UI-GPUI%200.2-6366f1?style=flat-square" alt="GPUI" />
-  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078d4?style=flat-square&logo=windows" alt="Windows" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" />
-  </a>
+  <a href="https://github.com/Tokeii0/LovelyPic/releases/latest"><img src="https://img.shields.io/github/v/release/Tokeii0/LovelyPic?style=flat-square&amp;color=f472b6" alt="Latest release" /></a>
+  <img src="https://img.shields.io/badge/Windows-x64-0078d4?style=flat-square" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/Rust-GPUI-6366f1?style=flat-square" alt="Rust + GPUI" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
 </p>
 
----
+## 下载与升级
+
+[最新版](https://github.com/Tokeii0/LovelyPic/releases/latest) · [v0.0.7 更新记录](https://github.com/Tokeii0/LovelyPic/releases/tag/v0.0.7) · [从源码构建](#从源码构建)
+
+| Windows x64 · v0.0.7 | 使用方法 | 文件校验 |
+| --- | --- | --- |
+| [下载桌面版 EXE](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.7/LovelyPic-v0.0.7-windows-x64.exe) | 下载后直接运行。内置增强扫码组件，首次使用 AI 检测时按需下载模型。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.7/LovelyPic-v0.0.7-windows-x64.exe.sha256) |
+| [下载命令行版 ZIP](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.7/LovelyPic-CLI-v0.0.7-windows-x64.zip) | 解压后运行 `lovelypic-cli.exe --help`，可用脚本批量处理图片。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.7/LovelyPic-CLI-v0.0.7-windows-x64.zip.sha256) |
+
+**从 LovelyPNG 升级**　项目自 v0.0.7 起更名为 LovelyPic。老用户可以在应用内检查更新，无需手动迁移设置、模型或校准记录。程序优先读取新目录中的数据，缺少某一项时会继续使用旧目录中的对应文件。
+
+新安装的设置和模型保存在 `%APPDATA%\LovelyPic`，校准记录保存在 `%LOCALAPPDATA%\LovelyPic`。图像分析在本机完成。检查更新和下载模型需要联网。
+
+## 快速上手
+
+打开原图后，按需要选择入口。支持 PNG、APNG、JPEG、WebP、BMP、GIF 和 TIFF。数据块编辑和结构修复适用于 PNG 系列文件。
+
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 识别普通码或艺术二维码 | 按 `Ctrl+5` 打开[二维码解析](#二维码解析)。普通码选「快速」，融入插画的二维码选「增强扫码」。 |
+| 查找隐藏的文字或文件 | 按 `Ctrl+5` 打开[隐写分析](#隐写分析)，点击「开始深度搜索」，按位置和提取方式查看结果。 |
+| 判断图片是否由 AI 生成 | 打开「专家模式 → 真伪取证与溯源」，先看来源记录，再看[模型分数和分歧](#如何看-ai-检测结果)。 |
+| 查看哪些区域影响了分数 | 在「AI 模型」中打开[分数影响图](#哪些区域影响了-ai-分数)，点击高亮区域对比模糊前后的分数。 |
+| 整理多张图片的鉴定结果 | 使用[批量初筛和关系图](#ai-复核工具)，将结果合并导出为 Word，或为每张图片单独生成一份。 |
+| 批量扫码、提取位平面或修复 PNG | 查看[命令行示例](#命令行工具)。 |
 
 ## 多格式隐写与二维码解析
 
@@ -61,45 +79,14 @@ PNG 以外的位平面与 LSB 分析使用解码后的 8 位 RGBA。GIF、动画
 - 结果卡片标注「微信 · OpenCV」、`quircs` 或「双引擎一致」。两个引擎在相同位置读出相同字节才合并，同一内容出现在不同位置会分别列出。只有 `quircs` 返回了版本号才会显示 QR 版本。
 - Windows x64 发布版无需另装 Python 或 OpenCV。扫描时在临时目录展开内置程序和模型，通过本机管道处理灰度像素，不上传图片，也不把图片写入临时目录。停止或结束后清理临时文件。若微信进程无法启动或超时，面板会提示并继续用 `quircs` 扫描。
 
-## 核心特性 / Highlights
+## 图像取证、编辑与修复
 
-- **v0.0.7** 将 LovelyPNG 更名为 LovelyPic，新增[多格式隐写与二维码解析](#多格式隐写与二维码解析)、Word 鉴定报告导出和[命令行工具](#命令行工具)，并修复多窗口写入冲突。
-- **AI 复核工具**支持框选检测、截图内容识别、多模型共识热图、局部重绘复核、分数稳定性测试、批量鉴定与图片关系、本机反馈和样本校准。[查看使用说明](#ai-复核工具)
-- **人脸感知 + 局部瓦片 + 多模型集成深度伪造取证引擎（Balanced Face-Aware Multi-Model Ensemble Forensics）**
-  - **YuNet 人脸定位与局部对比**使用 OpenCV **YuNet (227 KB, MIT)** 定位人脸，按 **1.55×** 裁切后与背景图块对比，标出值得进一步检查的区域。
-  - **7 大本地 ONNX 预设矩阵与一键推荐包**：零主程序膨胀按需加载 `onnxruntime.dll`，新增 **Frontier 2026 FLUX.2 (FP16 · 41.8 MB, MIT)**（专克 FLUX.2 / Seedream / MJ7 与抗压缩）与 **AI / Deepfake / Real 三分类 (INT8 · 83.3 MB, Apache-2.0)**，配合原有 **Deepfake Detector v2 (INT8)**、**CommunityForensics CVPR25**、**AI Image Detect Distilled (INT8)**、**SMOGY (INT8)** 与自定义模型组成 7 预设矩阵，支持**一键下载推荐组合包**与**多模型集成共识判定**
-  - **第 7 路画布热图 + 7 芯片浮动 HUD + 宽幅对比表**：新增主画布第 7 路取证叠层 **神经人脸/局部热图 (`NeuralLocal`)** 与 **7 芯片浮动 HUD**；宽幅真伪取证弹窗新增 **7 列逐模型对比表**，并将多模型共识与局部热图完整集成至离线 **HTML5 / JSON** 取证报告导出
-  - **Copy-Move / ELA / 块网格误报消除**：引入 **2D 结构张量门控**、**原图分辨率 ZNCC 与高通微纹理校验**、**抗周期性规则晶格护栏**及**校准后的矛盾严重度分级**，大幅消除真实建筑/织物/屏幕照片上的像素取证误报
-- **八大支柱「真伪取证与溯源工作台」（8-Pillar Image Authenticity Forensics & Provenance Studio）**
-  - **22 格式魔数伪装与多态尾附检测**：精准校验文件扩展名与真实魔数（22 种主流格式），捕获隐藏尾附数据、Polyglot 拼接与容器结构异常
-  - **深度元数据与编码器指纹**：全量解析 **EXIF / GPS / IFD1 内嵌缩略图**、**XMP 编辑历史（`stEvt`）**、**IPTC 8BIM**，以及 **JPEG DQT 量化表**与 **PNG 编码指纹**
-  - **纯 Rust 离线 C2PA 内容凭证核验**：无外部依赖解析 **C2PA JUMBF + CBOR** 声明链，离线校验 `c2pa.hash.data` 字节完整性并还原签名者与操作断言
-  - **多维像素篡改取证**：内置 **ELA（误差级别分析）**、**JPEG 8×8 块网格偏移**、**Copy-Move 克隆复制区检测**、**EXIF IFD1 缩略图差异比对**与 **神经人脸/局部热图**
-  - **跨源时间线与传播链推断**：交叉汇聚文件时间、EXIF/XMP/PNG 时间戳与量化压缩痕迹，推断编辑工具链与社媒二次转发压缩历史
-  - **9 规则交叉验证矛盾引擎**：自动发现时间倒流、缩略图与主图不符、软件声明与编码器指纹冲突、C2PA 哈希破坏等 9 类高危取证矛盾
-  - **可视化溯源链路图（Provenance Chain Graph）**：在宽幅工作台中以节点图直观呈现“拍摄/生成 → 编辑软件 → 传播重压 → 异常篡改”完整证据链
-  - **独立单文件 HTML5 / JSON 取证报告导出**：一键生成可离线归档与分享的交互式 HTML5 完整报告及机器可读 JSON 数据
-- **AI 生成元数据识别与多格式支持**
-  - 支持 **C2PA / 国标 AIGC / Alpha 隐写（Stealth）** 及主流 AI 绘图工具（SD、ComfyUI、NovelAI、Midjourney 等）元数据与水印深度识别
-  - 除 PNG/APNG 外，支持 **JPG / WebP / BMP / GIF / TIFF** 等主流图像格式导入与智能分析
-- **可视化数据块积木与实时拖拽预览**
-  - 将 PNG 内部 Chunk 拆解为直观的可拖拽积木，支持**安全顺序吸附**与**自由实验模式**切换
-  - 支持**眼图标一键静音**单个数据块并实时对比画布效果、内置**预设效果积木**与**跨标签页拖放**
-- **9 引擎 PNG 智能修复与画布边缘实时拖拽对齐**
-  - 集成 **IHDR CRC 宽高爆破**、**IDAT 流精确反推**、**截断文件挽救**、**Apple CgBI 还原**、**CRC 侧信道保护** 等 9 大修复引擎
-  - 首创主画布 **60fps 实时边缘拖拽对齐**，直接拖动图像边界即可直观校正错位宽高
-- **统一「深度搜索」与图片内隐写可视化教学**
-  - 一站式隐写与结构探查：像素位平面区域高亮、扫描方向箭头指示、**真实像素 8 位二进制还原演示**
-  - 提供 **PNG 结构定位条**、**内嵌隐藏图一键直出**，以及 **APNG 帧偏移散点图与闪现帧检出**
-- **图像相似度对比工作台**
-  - 集成 **SSIM / pHash / dHash / PSNR / 颜色直方图** 等多维图像相似度指标与综合评估
-  - 提供 **A/B 同步缩放平移画布**与差异对比视图，直观检视微弱像素改动与压缩失真
-- **零外部依赖工具箱**
-  - 纯 Rust 实现的**无损体积压缩**、**隐私元数据与 AI 生成信息一键清理**、**调色板实验室**、**APNG 动图帧级编辑**
-- **内置设置与自动更新检查**
-  - 支持亮/暗色主题切换、中英文界面与 **GitHub Releases 自动检查更新**，新版本直达下载
-
----
+- **来源与编辑记录**　核对文件签名与扩展名，查看 EXIF、GPS、缩略图、XMP 编辑记录、IPTC 和编码特征。工作台会汇总时间线和互相矛盾的线索，可导出 HTML 或 JSON 报告。
+- **内容凭证和生成标记**　离线检查 C2PA 声明和文件哈希，查找 AIGC、ComfyUI、Stable Diffusion、NovelAI 等生成标记。缺少标记的图片仍可能经过转存或编辑。
+- **局部痕迹**　结合误差级别分析（ELA）、JPEG 块网格、复制粘贴区域、缩略图差异和模型热图复核可疑位置。YuNet 可定位人脸，供人脸模型与背景区域对照。
+- **PNG 修复**　结合 IHDR 校验值与 IDAT 扫描行推算候选宽高，拖动画布边缘预览对齐效果。支持尝试恢复截断文件、校正数据块顺序和还原 Apple CgBI。建议将修复结果另存为新文件。
+- **PNG 与 APNG 编辑**　拖动或临时禁用数据块，实时查看画布变化。还可编辑动画帧和调色板、无损压缩图片、清理隐私元数据。
+- **图像对比**　同步缩放和平移两张图片，结合差异图、SSIM、pHash、dHash、PSNR 和颜色直方图检查细微变化。
 
 ## 如何看 AI 检测结果
 
@@ -111,9 +98,9 @@ PNG 以外的位平面与 LSB 分析使用解码后的 8 位 RGBA。GIF、动画
 
 ### AI 复核工具
 
-分析完成后，可在「Word · 已分析标签」中选择「当前题」「全部合并」或「一题一份」导出 `.docx`。在「Word · 批量初筛」中也可合并或逐图导出。保存时请选择新文件名，已有文件会保留。
-
 打开图片，在「专家模式 → 真伪取证与溯源」进入完整工作台，点击「AI 复核工具」。第一次使用模型时，在「AI 模型」下载运行库和推荐组合。下载完成后可以离线分析。所有测试只处理副本。
+
+分析完成后，可在「Word · 已分析标签」中选择「当前题」「全部合并」或「一题一份」导出 `.docx`。在「Word · 批量初筛」中也可合并或逐图导出。保存时请选择新文件名，已有文件会保留。
 
 | 入口 | 用法 |
 | --- | --- |
@@ -153,19 +140,14 @@ PNG 以外的位平面与 LSB 分析使用解码后的 8 位 RGBA。GIF、动画
 
 GPU 运行库下载后会校验 SHA-256，并存放在 `%APPDATA%\LovelyPic\models\providers\1.24.4`。模型名前的标签显示本次使用的后端。看到 `[GPU → CPU]` 表示 GPU 不可用或执行失败，本次已用 CPU 重试。
 
-## 快速下载 / Download
-
-在 [GitHub Releases](https://github.com/Tokeii0/LovelyPNG/releases/latest) 下载 Windows x64 版本。桌面端直接运行 `LovelyPic-v0.0.7-windows-x64.exe`，命令行用户可单独下载 `LovelyPic-CLI-v0.0.7-windows-x64.zip` 并解压。两个文件均提供同名的 `.sha256` 校验文件。仓库和应用内更新地址沿用 LovelyPNG。
-
-新用户的设置和模型保存在 `%APPDATA%\LovelyPic`，校准记录保存在 `%LOCALAPPDATA%\LovelyPic`。升级后每项数据优先使用新位置，若尚未创建则继续使用旧 LovelyPNG 目录里已有的对应文件或模型目录。无需搬移文件或重新下载模型。
-
----
-
-## 本地构建 / Build from Source
+## 从源码构建
 
 安装 [Rust 工具链](https://rustup.rs/)（stable）和 Windows MSVC C++ 构建工具。Windows x64 MSVC 默认启用 `wechat-qr`，请确保命令行能找到 CMake 3.20+ 和 Ninja。首次构建会下载校验过的 OpenCV 4.13.0、opencv_contrib 源码和四个微信模型文件，约 145 MiB。静态编译的扫码程序和模型缓存在 `target/wechat/runtime`，并嵌入最终的单个 EXE。
 
 ```powershell
+git clone https://github.com/Tokeii0/LovelyPic.git
+Set-Location LovelyPic
+
 # 运行 Release 版本
 cargo run --locked -p lovelypic --release
 
@@ -178,21 +160,21 @@ cargo build --locked --release -p lovelypic --no-default-features
 
 其他平台或关闭默认功能时，「增强扫码」保留多轮预处理和 `quircs` 扫描。「快速」和「位平面」不依赖微信模型。微信引擎与相关组件的许可说明在 `target/wechat/runtime/NOTICE.txt` 中。
 
-### 命令行工具
+## 命令行工具
 
-在项目根目录运行以下命令，将示例文件名换成本地图片路径。用 `--help` 查看位平面提取、LSB 读取、PNG 修复等命令。
+在解压后的目录打开 PowerShell，将示例文件名换成本地图片路径。如果从源码构建，请先在项目根目录运行 `cargo build --locked --release -p lovelypic-cli`，再进入 `target/release`。
 
 ```powershell
-cargo build --locked --release -p lovelypic-cli
-.\target\release\lovelypic-cli.exe decode --deep code.png
-.\target\release\lovelypic-cli.exe report --out report.docx a.jpg b.png
+.\lovelypic-cli.exe --help
+.\lovelypic-cli.exe decode --deep code.png
+.\lovelypic-cli.exe report --out report.docx a.jpg b.png
 ```
 
 `decode` 使用 rxing 读取二维码、Data Matrix、Aztec、PDF417 和一维条码等，输出 JSON。`--deep` 会额外扫描颜色通道和位平面。遇到融入插画的艺术码，请在桌面端使用「增强扫码」调用 OpenCV 微信模型。
 
-### 用本地样图复核模型分数
+## 用本地样图复核模型分数
 
-在程序中缓存 ONNX 推理引擎和模型后，可以用下面的可选测试对比同一模型在单独检测和联合复核中的全图分数。测试只读取本地文件，同时打印联合复核的结果。
+在程序中缓存 ONNX 推理引擎和模型后，可以从项目根目录运行下面的可选测试对比同一模型在单独检测和联合复核中的全图分数。测试只读取本地文件，同时打印联合复核的结果。
 
 ```powershell
 $env:LOVELY_TEST_IMAGES = 'D:\samples\photo.jpg;D:\samples\screenshot.png'
@@ -220,12 +202,12 @@ cargo test --locked --release -p lovelypic offline_review_suite -- --ignored --n
 cargo test --locked --release -p lovelypic offline_batch_scan -- --ignored --nocapture
 ```
 
-### 工程结构
+## 工程结构
 
 | Crate | 说明 |
 | --- | --- |
-| `crates/lovelypic-core` | 零外部二进制依赖的 PNG / APNG 解析、9 引擎修复、8 支柱图像真伪取证与离线 C2PA 校验、无损压缩、隐私清理、AI 生成识别、图像相似度计算与隐写深度分析核心库 |
-| `crates/lovelypic` | 基于 GPUI 0.2 的原生 GPU 加速桌面端界面、真伪取证溯源宽幅工作台、按需本地 ONNX 推理、自定义嵌入 SVG 图标套件与交互式画布 |
+| `crates/lovelypic-core` | PNG / APNG 解析与修复、图像取证、C2PA 校验、隐写分析、条码解码和报告生成 |
+| `crates/lovelypic` | 基于 GPUI 的桌面界面、交互画布、本地 ONNX 推理和 OpenCV 增强扫码 |
 | `crates/lovelypic-cli` | 命令行图像分析、条码解码、PNG 修复与 Word 报告导出 |
 
 ---

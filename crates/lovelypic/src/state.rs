@@ -5257,7 +5257,7 @@ mod tests {
             version: "0.0.2".to_string(),
             name: "LovelyPic 0.0.2".to_string(),
             body: "Release notes".to_string(),
-            html_url: "https://github.com/Tokeii0/LovelyPNG/releases/tag/v0.0.2".to_string(),
+            html_url: "https://github.com/Tokeii0/LovelyPic/releases/tag/v0.0.2".to_string(),
             published_at: "2026-12-09T00:00:00Z".to_string(),
             prerelease: false,
             windows_asset: None,
