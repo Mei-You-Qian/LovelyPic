@@ -3102,44 +3102,50 @@ dependencies = [
 ]
 
 [[package]]
-name = "lovely-png-app"
-version = "0.0.6"
+name = "lovelypic"
+version = "0.0.7"
 dependencies = [
  "async-channel 2.5.0",
  "bytemuck",
+ "cc",
  "embed-resource",
  "flate2",
  "gpui",
  "image",
- "lovely-png-core",
+ "lovelypic-core",
  "ort",
+ "qrcode",
  "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
  "windows 0.61.3",
 ]
 
 [[package]]
-name = "lovely-png-cli"
-version = "0.0.6"
+name = "lovelypic-cli"
+version = "0.0.7"
 dependencies = [
  "base64",
  "image",
- "lovely-png-core",
+ "lovelypic-core",
  "serde_json",
 ]
 
 [[package]]
-name = "lovely-png-core"
-version = "0.0.6"
+name = "lovelypic-core"
+version = "0.0.7"
 dependencies = [
  "bzip2-rs",
  "crc32fast",
+ "encoding_rs",
  "flate2",
  "image",
  "lzma-rs",
+ "qrcode",
+ "quircs",
  "rxing",
  "serde",
  "serde_json",
@@ -4185,6 +4191,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4253,6 +4265,17 @@ dependencies = [
  "socket2",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "quircs"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d71dee9e56835add6f9c26227e6c690b19eda9414f5affc666c3ec833ba140dc"
+dependencies = [
+ "num-derive",
+ "num-traits",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

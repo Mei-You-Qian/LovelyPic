@@ -28,15 +28,21 @@ jobs:
 
       - name: Determine release tag
         id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          $tag = "${{ inputs.tag }}"
+          $tag = $env:INPUT_TAG
           if ([string]::IsNullOrWhiteSpace($tag)) {
-            $tag = "${{ github.ref_name }}"
+            $tag = $env:GITHUB_REF_NAME
           }
-          if ([string]::IsNullOrWhiteSpace($tag)) {
-            throw "Could not determine release tag."
+          if ($tag -notmatch '^v\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$') {
+            throw "Expected a version tag such as v0.0.7."
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $notes = ".github/releases/$tag.md"
+          if (Test-Path -LiteralPath $notes) {
+            "notes=$notes" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
           Write-Host "Release tag: $tag"
 
       - name: Install Rust stable toolchain
@@ -45,11 +51,25 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Cache the embedded WeChat QR runtime
+        uses: actions/cache@v4
+        with:
+          path: target/wechat/runtime
+          key: wechat-qr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/lovelypic/native/wechat/**') }}
 
-      - name: Build release binary
-        run: cargo build --release -p lovely-png-app
+      - name: Check native QR build tools
+        run: |
+          cmake --version
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          ninja --version
+
+      - name: Run workspace tests
+        run: cargo test --locked --workspace
+
+      - name: Build desktop app and CLI
+        run: cargo build --locked --release -p lovelypic -p lovelypic-cli
 
       - name: Install UPX
         continue-on-error: true
@@ -58,17 +78,24 @@ jobs:
             choco install upx -y --no-progress
           }
 
-      - name: Package & UPX-compress release binary
+      - name: Package desktop app and CLI
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          $src = "target/release/lovely-png-app.exe"
+          $src = "target/release/lovelypic.exe"
+          $cli = "target/release/lovelypic-cli.exe"
           if (-not (Test-Path $src)) {
             throw "Built executable not found at $src"
           }
+          $version = $env:RELEASE_TAG.Substring(1)
+          if ((& $cli --version) -ne "lovelypic-cli $version" -or
+              (Get-Item $src).VersionInfo.ProductVersion -ne $version) {
+            throw "The release tag and built versions do not match."
+          }
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          $outName = "LovelyPNG-$($env:RELEASE_TAG)-windows-x64.exe"
+          Copy-Item "target/wechat/runtime/NOTICE.txt" "dist/LovelyPic-WeChat-QR-NOTICE.txt"
+          $outName = "LovelyPic-$($env:RELEASE_TAG)-windows-x64.exe"
           $outPath = Join-Path "dist" $outName
           $rawBackup = Join-Path "dist" "raw-backup.exe"
 
@@ -112,17 +139,27 @@ jobs:
           $finalSize = (Get-Item $outPath).Length
           Write-Host ("Final release binary size: {0:N2} MB ({1} bytes)" -f ($finalSize / 1MB), $finalSize)
 
-          $hash = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $shaPath = "$outPath.sha256"
-          "$hash  $outName" | Out-File -FilePath $shaPath -Encoding ascii
-          Write-Host "SHA-256: $hash  $outName"
+          # Keep the desktop EXE unambiguous for clients upgrading from LovelyPNG.
+          $cliPath = "dist/LovelyPic-CLI-$($env:RELEASE_TAG)-windows-x64.zip"
+          Compress-Archive -LiteralPath $cli, "LICENSE" -DestinationPath $cliPath -Force
+          foreach ($file in @($outPath, $cliPath)) {
+            $name = Split-Path -Leaf $file
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name" | Out-File -FilePath "$file.sha256" -Encoding ascii
+            Write-Host "SHA-256: $hash  $name"
+          }
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: LovelyPNG ${{ steps.meta.outputs.tag }}
+          name: LovelyPic ${{ steps.meta.outputs.tag }}
+          body_path: ${{ steps.meta.outputs.notes }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            dist/LovelyPNG-${{ steps.meta.outputs.tag }}-windows-x64.exe
-            dist/LovelyPNG-${{ steps.meta.outputs.tag }}-windows-x64.exe.sha256
+            dist/LovelyPic-${{ steps.meta.outputs.tag }}-windows-x64.exe
+            dist/LovelyPic-${{ steps.meta.outputs.tag }}-windows-x64.exe.sha256
+            dist/LovelyPic-CLI-${{ steps.meta.outputs.tag }}-windows-x64.zip
+            dist/LovelyPic-CLI-${{ steps.meta.outputs.tag }}-windows-x64.zip.sha256
+            dist/LovelyPic-WeChat-QR-NOTICE.txt
