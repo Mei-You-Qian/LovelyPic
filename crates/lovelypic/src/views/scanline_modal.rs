@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use gpui::TestSupportExt as _;
 use gpui::prelude::*;
 use gpui::{
     ClipboardItem, Context, Div, Entity, FontWeight, Hsla, MouseButton, Render, ScrollHandle,
@@ -24,7 +25,6 @@ use crate::theme::{
     RADIUS_CARD, RADIUS_PILL, ThemeColors, hexa_hsla, mono_font, ui_font_medium, ui_font_semibold,
 };
 
-const ROWS_PER_PAGE: usize = 40;
 const HEX_PREVIEW_COMPACT_BYTES: usize = 128;
 const HEX_PREVIEW_EXPANDED_BYTES: usize = 512;
 
@@ -111,14 +111,13 @@ pub struct ScanlineModalView {
     store: Entity<AppStore>,
     cache: Option<ScanlineModalCache>,
     row_filter: ScanlineRowFilter,
-    page_index: usize,
     selected_row: usize,
     pending_patch_filter: u8,
     compression_level: u32,
     hex_show_more: bool,
     last_delta: Option<ReencodeDeltaBanner>,
     jump_row_input: Entity<BentoTextInput>,
-    table_scroll_handle: ScrollHandle,
+    table_scroll_handle: gpui::UniformListScrollHandle,
     right_scroll_handle: ScrollHandle,
 }
 
@@ -143,14 +142,13 @@ impl ScanlineModalView {
             store,
             cache: None,
             row_filter: ScanlineRowFilter::All,
-            page_index: 0,
             selected_row: 0,
             pending_patch_filter: 0,
             compression_level: 6,
             hex_show_more: false,
             last_delta: None,
             jump_row_input,
-            table_scroll_handle: ScrollHandle::new(),
+            table_scroll_handle: gpui::UniformListScrollHandle::new(),
             right_scroll_handle: ScrollHandle::new(),
         }
     }
@@ -171,7 +169,7 @@ impl ScanlineModalView {
             let preferred_row = store.prefs.scanline_selected_row;
             store
                 .active_tab()
-                .map(|tab| (tab.id, tab.render_revision, tab.doc.clone(), preferred_row))
+                .map(|tab| (tab.id, tab.render_revision, &tab.doc, preferred_row))
         };
 
         let Some((tab_id, rev, doc, preferred_row)) = snap else {
@@ -185,9 +183,25 @@ impl ScanlineModalView {
             .as_ref()
             .is_none_or(|c| c.tab_id != tab_id || c.render_revision != rev);
 
+        // Opening a row from the dock can reuse the current report.
+        if !rev_changed {
+            if let Some(pos) = preferred_row.filter(|&i| i != self.selected_row) {
+                if let Some(row) = self
+                    .cache
+                    .as_ref()
+                    .and_then(|c| c.result.as_ref().ok())
+                    .and_then(|r| r.rows.get(pos))
+                {
+                    self.row_filter = ScanlineRowFilter::All;
+                    self.selected_row = pos;
+                    self.pending_patch_filter = row.filter_type.min(4);
+                    self.table_scroll_handle
+                        .scroll_to_item_strict(pos, gpui::ScrollStrategy::Center);
+                }
+            }
+        }
         if tab_changed {
             self.row_filter = ScanlineRowFilter::All;
-            self.page_index = 0;
             self.selected_row = preferred_row.unwrap_or(0);
             self.hex_show_more = false;
             if self.last_delta.as_ref().is_some_and(|d| d.tab_id != tab_id) {
@@ -196,7 +210,7 @@ impl ScanlineModalView {
         }
 
         if rev_changed {
-            let result = inspect_scanlines(&doc).map_err(|e| e.to_string());
+            let result = inspect_scanlines(doc).map_err(|e| e.to_string());
             let anomalous_set: HashSet<usize> = result
                 .as_ref()
                 .map(|rep| rep.anomalous_rows.iter().copied().collect())
@@ -204,6 +218,13 @@ impl ScanlineModalView {
 
             if let Ok(ref rep) = result {
                 let max_row = rep.rows.len().saturating_sub(1);
+                self.jump_row_input.update(cx, |input, _| {
+                    input.set_validation(
+                        move |raw| parse_row_jump_input(raw).is_some_and(|n| n <= max_row),
+                        "行号无效",
+                        "Invalid row",
+                    )
+                });
                 if let Some(pref) = preferred_row {
                     self.selected_row = pref.min(max_row);
                 } else {
@@ -211,6 +232,8 @@ impl ScanlineModalView {
                 }
                 if let Some(row) = rep.rows.get(self.selected_row) {
                     self.pending_patch_filter = row.filter_type.min(4);
+                    self.table_scroll_handle
+                        .scroll_to_item(self.selected_row, gpui::ScrollStrategy::Center);
                 }
             }
 
@@ -244,7 +267,10 @@ impl ScanlineModalView {
         if rep.rows.is_empty() {
             return;
         }
-        let clamped = target.min(rep.rows.len() - 1);
+        if target >= rep.rows.len() {
+            return;
+        }
+        let clamped = target;
         let filter_byte = rep.rows[clamped].filter_type;
 
         // Reset filter to All if the target row would be hidden by the active filter pill.
@@ -258,7 +284,7 @@ impl ScanlineModalView {
             self.row_filter = ScanlineRowFilter::All;
         }
 
-        // Compute the page containing `clamped` under the effective filter.
+        // Locate `clamped` under the effective filter.
         let pos_in_filtered = match self.row_filter {
             ScanlineRowFilter::All => clamped,
             ScanlineRowFilter::Anomalous => rep
@@ -274,7 +300,8 @@ impl ScanlineModalView {
                 .position(|r| r.row_index == clamped)
                 .unwrap_or(0),
         };
-        self.page_index = pos_in_filtered / ROWS_PER_PAGE;
+        self.table_scroll_handle
+            .scroll_to_item_strict(pos_in_filtered, gpui::ScrollStrategy::Center);
         self.select_row(clamped, filter_byte, cx);
     }
 
@@ -351,7 +378,7 @@ impl ScanlineModalView {
                 .spawn(async move { std::fs::write(&path, &raw_bytes) })
                 .await;
 
-            let _ = store.update(cx, |s, cx| {
+            store.update(cx, |s, cx| {
                 let lang = s.prefs.lang;
                 match write_res {
                     Ok(()) => {
@@ -535,7 +562,7 @@ impl ScanlineModalView {
     }
 
     // -----------------------------------------------------------------------
-    // Left Pane: Paginated Row Data Table (40 rows/page)
+    // Left Pane: Virtual row table
     // -----------------------------------------------------------------------
 
     fn render_left_table_pane(
@@ -612,7 +639,8 @@ impl ScanlineModalView {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.row_filter = ScanlineRowFilter::All;
-                    this.page_index = 0;
+                    this.table_scroll_handle
+                        .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
                     cx.notify();
                 })),
             )
@@ -629,7 +657,8 @@ impl ScanlineModalView {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.row_filter = ScanlineRowFilter::Anomalous;
-                    this.page_index = 0;
+                    this.table_scroll_handle
+                        .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
                     cx.notify();
                 })),
             );
@@ -648,75 +677,28 @@ impl ScanlineModalView {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.row_filter = ScanlineRowFilter::Filter(f);
-                    this.page_index = 0;
+                    this.table_scroll_handle
+                        .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
                     cx.notify();
                 })),
             );
         }
 
-        // Compute filtered row references & pagination slice
-        let filtered_rows: Vec<&ScanlineRowInfo> = report
+        let indices = report
             .rows
             .iter()
-            .filter(|r| match active_filter {
-                ScanlineRowFilter::All => true,
-                ScanlineRowFilter::Anomalous => anomalous_set.contains(&r.row_index),
-                ScanlineRowFilter::Filter(f) => r.filter_type == f,
+            .enumerate()
+            .filter_map(|(i, r)| {
+                match active_filter {
+                    ScanlineRowFilter::All => true,
+                    ScanlineRowFilter::Anomalous => anomalous_set.contains(&r.row_index),
+                    ScanlineRowFilter::Filter(f) => r.filter_type == f,
+                }
+                .then_some(i)
             })
-            .collect();
-
-        let filtered_len = filtered_rows.len();
-        let total_pages = filtered_len.div_ceil(ROWS_PER_PAGE).max(1);
-        let cur_page = self.page_index.min(total_pages - 1);
-        let start = cur_page * ROWS_PER_PAGE;
-        let end = (start + ROWS_PER_PAGE).min(filtered_len);
-        let page_slice = if start < end {
-            &filtered_rows[start..end]
-        } else {
-            &[]
-        };
-
-        // Pagination + Jump-to-row strip
-        let can_prev = cur_page > 0;
-        let can_next = cur_page + 1 < total_pages;
-
-        let mut prev_btn = compact_button(
-            "sl-page-prev",
-            tr(lang, "上一页", "Prev"),
-            ButtonVariant::Secondary,
-            false,
-            theme,
-        )
-        .h(px(24.0))
-        .px(px(7.0));
-        if can_prev {
-            prev_btn = prev_btn.on_click(cx.listener(move |this, _, _, cx| {
-                this.page_index = cur_page.saturating_sub(1);
-                cx.notify();
-            }));
-        } else {
-            prev_btn = prev_btn.opacity(0.45).cursor_not_allowed();
-        }
-
-        let mut next_btn = compact_button(
-            "sl-page-next",
-            tr(lang, "下一页", "Next"),
-            ButtonVariant::Secondary,
-            false,
-            theme,
-        )
-        .h(px(24.0))
-        .px(px(7.0));
-        if can_next {
-            next_btn = next_btn.on_click(cx.listener(move |this, _, _, cx| {
-                this.page_index = cur_page + 1;
-                cx.notify();
-            }));
-        } else {
-            next_btn = next_btn.opacity(0.45).cursor_not_allowed();
-        }
-
-        let page_bar = div()
+            .collect::<Vec<_>>();
+        let filtered_len = indices.len();
+        let jump_bar = div()
             .flex()
             .items_center()
             .justify_between()
@@ -731,16 +713,9 @@ impl ScanlineModalView {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .child(prev_btn)
-                    .child(
-                        div()
-                            .font(mono_font())
-                            .text_size(px(10.5))
-                            .text_color(theme.text_secondary)
-                            .whitespace_nowrap()
-                            .child(format!("{}/{total_pages}", cur_page + 1)),
-                    )
-                    .child(next_btn),
+                    .text_xs()
+                    .text_color(theme.text_secondary)
+                    .child(format!("{filtered_len} / {total_rows}")),
             )
             .child(
                 div()
@@ -766,226 +741,268 @@ impl ScanlineModalView {
 
         // Table Header Row
         let show_pass = report.interlaced;
-        let table_header = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .w_full()
-            .px(px(12.0))
-            .py(px(6.0))
-            .bg(theme.subcard_bg)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .font(ui_font_medium())
-            .text_size(px(10.5))
-            .text_color(theme.text_muted)
-            .child(div().w(px(54.0)).flex_shrink_0().child(tr(lang, "行号", "Row")))
-            .when(show_pass, |el| {
-                el.child(div().w(px(34.0)).flex_shrink_0().child("Pass"))
-            })
-            .child(div().w(px(82.0)).flex_shrink_0().child(tr(lang, "滤波", "Filter")))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_right()
-                    .child(tr(lang, "残差和", "Residual")),
-            )
-            .child(
-                div()
-                    .w(px(46.0))
-                    .flex_shrink_0()
-                    .text_right()
-                    .child(tr(lang, "熵值", "Ent.")),
-            )
-            .child(
-                div()
-                    .w(px(48.0))
-                    .flex_shrink_0()
-                    .text_right()
-                    .child(tr(lang, "填充位", "Pad")),
-            );
+        let table_header =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .w_full()
+                .px(px(12.0))
+                .py(px(6.0))
+                .bg(theme.subcard_bg)
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .font(ui_font_medium())
+                .text_size(px(10.5))
+                .text_color(theme.text_muted)
+                .child(
+                    div()
+                        .w(px(54.0))
+                        .flex_shrink_0()
+                        .child(tr(lang, "行号", "Row")),
+                )
+                .when(show_pass, |el| {
+                    el.child(div().w(px(34.0)).flex_shrink_0().child("Pass"))
+                })
+                .child(
+                    div()
+                        .w(px(82.0))
+                        .flex_shrink_0()
+                        .child(tr(lang, "滤波", "Filter")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_right()
+                        .child(tr(lang, "残差和", "Residual")),
+                )
+                .child(
+                    div()
+                        .w(px(46.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .child(tr(lang, "熵值", "Ent.")),
+                )
+                .child(div().w(px(48.0)).flex_shrink_0().text_right().child(tr(
+                    lang,
+                    "填充位",
+                    "Pad",
+                )));
 
         // Scrollable Row List
-        let mut rows_col = div().flex().flex_col().w_full().min_w_0();
-        if page_slice.is_empty() {
-            rows_col = rows_col.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w_full()
-                    .py(px(32.0))
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child(tr(lang, "当前筛选条件下无匹配扫描行", "No scanlines match this filter")),
-            );
+        let rows = if indices.is_empty() {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .py(px(32.0))
+                .text_xs()
+                .text_color(theme.text_muted)
+                .child(tr(
+                    lang,
+                    "当前筛选条件下无匹配扫描行",
+                    "No scanlines match this filter",
+                ))
+                .into_any_element()
         } else {
-            let hover_bg = theme.surface_hover;
-            for row in page_slice {
-                let row_idx = row.row_index;
-                let f_byte = row.filter_type;
-                let selected = self.selected_row == row_idx;
-                let is_anom = anomalous_set.contains(&row_idx);
-                let is_invalid_filter = f_byte >= 5;
-                let f_col = filter_hsla(f_byte, theme);
+            let theme = *theme;
+            gpui::uniform_list(
+                "sl-table-scroll",
+                filtered_len,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    let Some(cache) = &this.cache else {
+                        return Vec::new();
+                    };
+                    let Ok(report) = &cache.result else {
+                        return Vec::new();
+                    };
+                    let theme = &theme;
+                    let hover_bg = theme.surface_hover;
+                    let anomalous_set = &cache.anomalous_set;
+                    range
+                        .filter_map(|index| {
+                            let row = report.rows.get(indices[index])?;
+                            let row_idx = row.row_index;
+                            let f_byte = row.filter_type;
+                            let selected = this.selected_row == row_idx;
+                            let is_anom = anomalous_set.contains(&row_idx);
+                            let is_invalid_filter = f_byte >= 5;
+                            let f_col = filter_hsla(f_byte, theme);
 
-                let filter_cell = if is_invalid_filter {
-                    pill_badge(
-                        format!("0x{f_byte:02X}"),
-                        theme.danger_soft,
-                        theme.danger,
-                    )
-                    .font(mono_font())
-                    .text_size(px(10.0))
-                    .px(px(5.0))
-                    .py(px(1.0))
-                } else {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(status_dot(f_col).size(px(6.5)))
-                        .child(
-                            div()
-                                .font(mono_font())
-                                .text_size(px(10.5))
-                                .text_color(theme.text_primary)
-                                .whitespace_nowrap()
-                                .child(format!("{f_byte} {}", filter_short_name(f_byte))),
-                        )
-                };
-
-                let pad_cell = if row.trailing_padding_bits != 0 {
-                    div().flex().justify_end().child(
-                        pill_badge(
-                            format!("0x{:X}", row.trailing_padding_bits),
-                            theme.warning_soft,
-                            theme.warning,
-                        )
-                        .font(mono_font())
-                        .text_size(px(9.5))
-                        .px(px(5.0))
-                        .py(px(0.5)),
-                    )
-                } else if row.padding_bit_count > 0 {
-                    div()
-                        .font(mono_font())
-                        .text_size(px(10.5))
-                        .text_color(theme.text_muted)
-                        .text_right()
-                        .child("0")
-                } else {
-                    div()
-                        .font(mono_font())
-                        .text_size(px(10.5))
-                        .text_color(theme.text_muted)
-                        .text_right()
-                        .child("—")
-                };
-
-                let row_bg = if selected {
-                    theme.accent_soft
-                } else if is_anom {
-                    theme.warning.opacity(if theme.is_dark { 0.08 } else { 0.05 })
-                } else {
-                    theme.card_bg
-                };
-
-                rows_col = rows_col.child(
-                    div()
-                        .id(("sl-table-row", row_idx as u64))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .w_full()
-                        .px(px(12.0))
-                        .py(px(5.5))
-                        .bg(row_bg)
-                        .border_b_1()
-                        .border_color(theme.border_subtle)
-                        .when(selected, |el| el.border_l_2().border_color(theme.accent))
-                        .cursor_pointer()
-                        .hover(move |s| if selected { s } else { s.bg(hover_bg) })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_row(row_idx, f_byte, cx);
-                        }))
-                        .child(
-                            div()
-                                .w(px(54.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .font(mono_font())
-                                        .font_weight(if selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_size(px(11.0))
-                                        .text_color(if selected {
-                                            theme.accent
-                                        } else {
-                                            theme.text_primary
-                                        })
-                                        .whitespace_nowrap()
-                                        .child(format!("#{row_idx}")),
+                            let filter_cell = if is_invalid_filter {
+                                pill_badge(
+                                    format!("0x{f_byte:02X}"),
+                                    theme.danger_soft,
+                                    theme.danger,
                                 )
-                                .when(is_anom, |el| {
-                                    el.child(
-                                        status_dot(if is_invalid_filter {
-                                            theme.danger
-                                        } else {
-                                            theme.warning
-                                        })
-                                        .size(px(5.5)),
-                                    )
-                                }),
-                        )
-                        .when(show_pass, |el| {
-                            let pass_text = row
-                                .pass
-                                .map(|p| format!("P{p}"))
-                                .unwrap_or_else(|| "—".to_string());
-                            el.child(
+                                .font(mono_font())
+                                .text_size(px(10.0))
+                                .px(px(5.0))
+                                .py(px(1.0))
+                            } else {
                                 div()
-                                    .w(px(34.0))
-                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(status_dot(f_col).size(px(6.5)))
+                                    .child(
+                                        div()
+                                            .font(mono_font())
+                                            .text_size(px(10.5))
+                                            .text_color(theme.text_primary)
+                                            .whitespace_nowrap()
+                                            .child(format!(
+                                                "{f_byte} {}",
+                                                filter_short_name(f_byte)
+                                            )),
+                                    )
+                            };
+
+                            let pad_cell = if row.trailing_padding_bits != 0 {
+                                div().flex().justify_end().child(
+                                    pill_badge(
+                                        format!("0x{:X}", row.trailing_padding_bits),
+                                        theme.warning_soft,
+                                        theme.warning,
+                                    )
+                                    .font(mono_font())
+                                    .text_size(px(9.5))
+                                    .px(px(5.0))
+                                    .py(px(0.5)),
+                                )
+                            } else if row.padding_bit_count > 0 {
+                                div()
                                     .font(mono_font())
                                     .text_size(px(10.5))
-                                    .text_color(theme.indigo)
-                                    .whitespace_nowrap()
-                                    .child(pass_text),
+                                    .text_color(theme.text_muted)
+                                    .text_right()
+                                    .child("0")
+                            } else {
+                                div()
+                                    .font(mono_font())
+                                    .text_size(px(10.5))
+                                    .text_color(theme.text_muted)
+                                    .text_right()
+                                    .child("—")
+                            };
+
+                            let row_bg = if selected {
+                                theme.accent_soft
+                            } else if is_anom {
+                                theme
+                                    .warning
+                                    .opacity(if theme.is_dark { 0.08 } else { 0.05 })
+                            } else {
+                                theme.card_bg
+                            };
+
+                            Some(
+                                div()
+                                    .id(("sl-table-row", row_idx as u64))
+                                    .aria_selected(selected)
+                                    .h(px(34.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .w_full()
+                                    .px(px(12.0))
+                                    .py(px(5.5))
+                                    .bg(row_bg)
+                                    .border_b_1()
+                                    .border_color(theme.border_subtle)
+                                    .when(selected, |el| el.border_l_2().border_color(theme.accent))
+                                    .cursor_pointer()
+                                    .hover(move |s| if selected { s } else { s.bg(hover_bg) })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_row(row_idx, f_byte, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(54.0))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .font(mono_font())
+                                                    .font_weight(if selected {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_size(px(11.0))
+                                                    .text_color(if selected {
+                                                        theme.accent
+                                                    } else {
+                                                        theme.text_primary
+                                                    })
+                                                    .whitespace_nowrap()
+                                                    .child(format!("#{row_idx}")),
+                                            )
+                                            .when(is_anom, |el| {
+                                                el.child(
+                                                    status_dot(if is_invalid_filter {
+                                                        theme.danger
+                                                    } else {
+                                                        theme.warning
+                                                    })
+                                                    .size(px(5.5)),
+                                                )
+                                            }),
+                                    )
+                                    .when(show_pass, |el| {
+                                        let pass_text = row
+                                            .pass
+                                            .map(|p| format!("P{p}"))
+                                            .unwrap_or_else(|| "—".to_string());
+                                        el.child(
+                                            div()
+                                                .w(px(34.0))
+                                                .flex_shrink_0()
+                                                .font(mono_font())
+                                                .text_size(px(10.5))
+                                                .text_color(theme.indigo)
+                                                .whitespace_nowrap()
+                                                .child(pass_text),
+                                        )
+                                    })
+                                    .child(div().w(px(82.0)).flex_shrink_0().child(filter_cell))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .font(mono_font())
+                                            .text_size(px(10.5))
+                                            .text_color(theme.text_secondary)
+                                            .text_right()
+                                            .child(format!("{}", row.residual_abs_sum)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(46.0))
+                                            .flex_shrink_0()
+                                            .font(mono_font())
+                                            .text_size(px(10.5))
+                                            .text_color(theme.text_secondary)
+                                            .text_right()
+                                            .child(format!("{:.2}", row.shannon_entropy)),
+                                    )
+                                    .child(div().w(px(48.0)).flex_shrink_0().child(pad_cell))
+                                    .test_support(),
                             )
                         })
-                        .child(div().w(px(82.0)).flex_shrink_0().child(filter_cell))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font(mono_font())
-                                .text_size(px(10.5))
-                                .text_color(theme.text_secondary)
-                                .text_right()
-                                .child(format!("{}", row.residual_abs_sum)),
-                        )
-                        .child(
-                            div()
-                                .w(px(46.0))
-                                .flex_shrink_0()
-                                .font(mono_font())
-                                .text_size(px(10.5))
-                                .text_color(theme.text_secondary)
-                                .text_right()
-                                .child(format!("{:.2}", row.shannon_entropy)),
-                        )
-                        .child(div().w(px(48.0)).flex_shrink_0().child(pad_cell)),
-                );
-            }
-        }
+                        .collect()
+                }),
+            )
+            .track_scroll(&self.table_scroll_handle)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .into_any_element()
+        };
 
         div()
             .w(px(430.0))
@@ -997,18 +1014,9 @@ impl ScanlineModalView {
             .border_r_1()
             .border_color(theme.border_subtle)
             .child(filter_strip)
-            .child(page_bar)
+            .child(jump_bar)
             .child(table_header)
-            .child(
-                div()
-                    .id("sl-table-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.table_scroll_handle)
-                    .child(rows_col),
-            )
+            .child(rows)
     }
 
     // -----------------------------------------------------------------------

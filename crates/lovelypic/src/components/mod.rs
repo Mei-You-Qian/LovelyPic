@@ -25,3 +25,12 @@ pub use thumbnail::{
     make_preview_thumbnail, mini_before_after_card, render_checker_thumbnail, rgba_to_render_image,
 };
 pub use toast::{ToastLevel, render_toast};
+
+/// Read-only evidence participates in Kit's window selection and copy actions.
+pub fn evidence_text(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<gpui::SharedString>,
+    theme: &crate::theme::ThemeColors,
+) -> gpui::base::SelectableText {
+    gpui::base::SelectableText::new(id, text).selection_color(theme.accent.opacity(0.30))
+}

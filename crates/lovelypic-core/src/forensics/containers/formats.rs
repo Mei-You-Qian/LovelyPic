@@ -1,9 +1,10 @@
 //! Structural parsers. Lengths and offsets below are relative to the original
 //! input. A missing terminator or a bogus length is never treated as a tail.
-use super::{read_u16_le, read_u32_le, Kind, Scan, MAX_FIELDS, MAX_FIELD_BYTES};
+use super::{jpeg, read_u16_le, read_u32_le, steghide, Kind, Scan, MAX_FIELDS, MAX_FIELD_BYTES};
 
-pub(super) fn jpeg(bytes: &[u8], scan: &mut Scan) -> Option<()> {
+pub(super) fn jpeg(bytes: &[u8], scan: &mut Scan) -> Option<jpeg::Header> {
     bytes.strip_prefix(b"\xff\xd8")?;
+    let mut header = jpeg::Header::default();
     let mut pos = 2;
     let mut headers = 0;
     let mut entropy = false;
@@ -22,7 +23,8 @@ pub(super) fn jpeg(bytes: &[u8], scan: &mut Scan) -> Option<()> {
         match marker {
             0xd9 => {
                 scan.trailer("JPEG EOI", bytes, pos);
-                return Some(());
+                header.end = pos;
+                return Some(header);
             }
             0x00 | 0xd0..=0xd7 if entropy => continue,
             0x01 => continue,
@@ -36,6 +38,7 @@ pub(super) fn jpeg(bytes: &[u8], scan: &mut Scan) -> Option<()> {
         }
         let length = u16::from_be_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?) as usize;
         let field = bytes.get(pos + 2..pos + length)?;
+        header.observe(marker, pos + 2, field);
         if marker == 0xfe {
             scan.record(Kind::Comment, "JPEG COM", pos + 2, field);
         } else if (0xe0..=0xef).contains(&marker) {
@@ -106,7 +109,7 @@ pub(super) fn webp(bytes: &[u8], scan: &mut Scan) -> Option<()> {
     None
 }
 
-pub(super) fn bmp(bytes: &[u8], scan: &mut Scan) -> Option<()> {
+pub(super) fn bmp(bytes: &[u8], scan: &mut Scan, passphrase: &str) -> Option<()> {
     bytes.strip_prefix(b"BM")?;
     let file_end = read_u32_le(bytes, 2)? as usize;
     let start = read_u32_le(bytes, 10)? as usize;
@@ -157,6 +160,9 @@ pub(super) fn bmp(bytes: &[u8], scan: &mut Scan) -> Option<()> {
         let pad = stride - row;
         image_end = start.checked_add(stride.checked_mul(h)?)?;
         let raster = bytes.get(start..image_end)?;
+        if compression == 0 && matches!(bpp, 1 | 4 | 8 | 24) {
+            steghide::bmp(raster, w, stride, bpp, passphrase, scan);
+        }
         if pad != 0 {
             if pad.checked_mul(h)? <= MAX_FIELD_BYTES {
                 let mut padding = Vec::with_capacity(pad * h);

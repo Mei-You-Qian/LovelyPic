@@ -1,0 +1,18 @@
+{
+    "schema_version":  1,
+    "package":  "lovely-ws-gpui",
+    "license":  "MIT OR Apache-2.0",
+    "source_commit":  "uncommitted",
+    "generated_at_utc":  "2026-12-14T13:40:57Z",
+    "file_count":  8,
+    "files":  {
+                  "Cargo.toml":  "58cbc3f81d7aa44a4b690bca7692b290c4484caa721ca0810a919650b898ccb1",
+                  "LICENSE-APACHE":  "e3fbdf244c8e2f7ba9334116d78b94fe97b2266172008184b7dc9d402c627fe0",
+                  "LICENSE-MIT":  "be4181c089031422df52d39747a7f78d41a45674d4343c45e887da69ba1781e9",
+                  "src/lib.rs":  "a7ae2eeabda3485cd32352dd2c18331e653824dbba86d71bfaf7730ccf38bf20",
+                  "src/model.rs":  "6c0229fd08aec86b6092fcced707ed704f50fe4816e324327576eaea6f13e488",
+                  "src/transport.rs":  "75d71679dfbc0714cd4b334c3fb179a425d77e227be7d479daa1d1e5f8cd43fb",
+                  "tests/noop_tests.rs":  "53141e7558df0f978a57b715ba3417516a5293042b249c1f34f86e473eea134e",
+                  "tests/transport_tests.rs":  "891075f974f84d720c14ec828ba0ace4340d51b77d0ed1a620a7aa7348152e85"
+              }
+}

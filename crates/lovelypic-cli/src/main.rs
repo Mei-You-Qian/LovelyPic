@@ -15,13 +15,14 @@ const HELP: &str = "\
 Usage: lovelypic-cli COMMAND [OPTIONS] IMAGE...
 Local images: PNG, JPEG, WebP, BMP, GIF, TIFF. Outputs must be new files.
 
-  scan [--deep] [--extract DIR] IMAGE...   Structure, hidden data, codes, authenticity
+  scan [--deep] [--extract DIR] [--steghide-stdin] IMAGE...
+                                            Structure, hidden data, codes, authenticity
   decode [--deep] IMAGE...                 Read QR codes and barcodes
   lsb IMAGE [SPEC] [--max-bytes N] [--extract DIR | --raw [--out FILE]]
   planes --out DIR IMAGE                   Write R/G/B/A and combined RGB bit planes
   height [--out DIR] PNG                   List CRC/IDAT candidates; optionally write copies
   repair --out FILE PNG                    Repair a PNG into a new file
-  qr-repair --out FILE IMAGE               Rebuild QR finders and try decoding
+  qr-repair --out FILE IMAGE               Repair one QR, save PNG and report verification
   report [--layout single|per-image] --out PATH [--title PREFIX] IMAGE...
                                             Single DOCX file (default) or per-image directory
   tools OPERATION [ARGS...] [--out FILE]   Local utilities (tools help for operations)
@@ -35,6 +36,8 @@ LSB SPEC: bN,CHANNELS[,PACK[,SCAN]] (default b1,rgb,lsb,xy)
   unless --out is given. --extract writes embedded files, never runs them.
 
 --deep scans additional barcode variants, including channels and bit planes.
+scan checks JPEG for F5 traces and JPEG/BMP for a steghide header.
+--steghide-stdin reads one UTF-8 passphrase line for the batch (default empty).
 --en selects English analysis/report text. --compact prints single-line JSON.
 -- ends options. -h/--help shows usage. --version prints the version.
 Errors exit 1 with JSON (stderr for raw stdout). Earlier new files may remain.
@@ -166,7 +169,10 @@ impl Options {
                 .split_once('=')
                 .map_or((flag, None), |(n, v)| (n, Some(v)));
             let takes_value = match (command, name) {
-                (_, "en" | "compact") | ("scan" | "decode", "deep") | ("lsb", "raw") => false,
+                (_, "en" | "compact")
+                | ("scan" | "decode", "deep")
+                | ("scan", "steghide-stdin")
+                | ("lsb", "raw") => false,
                 ("lsb" | "scan", "extract")
                 | ("lsb", "max-bytes")
                 | ("report", "layout" | "title")

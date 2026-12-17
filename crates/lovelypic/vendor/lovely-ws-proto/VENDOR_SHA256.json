@@ -1,0 +1,22 @@
+{
+    "schema_version":  1,
+    "package":  "lovely-ws-proto",
+    "license":  "MIT OR Apache-2.0",
+    "source_commit":  "uncommitted",
+    "generated_at_utc":  "2026-12-14T13:40:57Z",
+    "file_count":  12,
+    "files":  {
+                  "Cargo.toml":  "381fcdebc4d5bdc7e9fd87a6204e8103d720262db8d40312a61a704d12b7be62",
+                  "LICENSE-APACHE":  "e3fbdf244c8e2f7ba9334116d78b94fe97b2266172008184b7dc9d402c627fe0",
+                  "LICENSE-MIT":  "be4181c089031422df52d39747a7f78d41a45674d4343c45e887da69ba1781e9",
+                  "src/dataset.rs":  "2381341f75b9533489477bb434d09a2a19c9e9385b0c04716bd49d5e0fbbcdfb",
+                  "src/discovery.rs":  "10509862071a58e716a82b85c5a352307fbcc1a6efa8049d95bca855db77254e",
+                  "src/domain.rs":  "6e5e1c4bd600ed1f092a840d67795c25883d514e64c0ac68a15e77426c91d288",
+                  "src/lib.rs":  "513db13a9c2eb9218e1d8a703011a9dd60110c1fd91af8d503508a46aa4fbcbe",
+                  "src/payloads.rs":  "0cac1c9a9a95e09cca495e11b71efad5beb72378632bf0da36560f3d1f870f75",
+                  "src/rpc.rs":  "e5554383b76610b3f2052912f541856c8b8351b9be72f53412e66421c025ff29",
+                  "src/security.rs":  "7c0db80d46195fb5926747af7b58230e51e62507557ddcbb0f7e85ed8c2a1392",
+                  "src/theme.rs":  "e1489df1d00721d8e515622a7f2ad1c0e775498e08c29d72a3c79dcbf7406c02",
+                  "tests/protocol_tests.rs":  "39cb9317d8c04a0ca40dc690e3163cb221abea5955aab280a31fd8e64fd71faa"
+              }
+}

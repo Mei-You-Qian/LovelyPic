@@ -6,6 +6,125 @@ fn scan(format: ImageSourceFormat, bytes: &[u8]) -> Vec<DeepSearchFinding> {
     run_image_deep_search(format, bytes, &pixels).findings
 }
 
+// Reference files made with steghide 0.5.1 and synthetic noise. Both
+// contain the four bytes "demo". JPEG has partial 4:2:0 MCUs, BMP has
+// three padding bytes per row. Tests require no external executables.
+const KNOWN_JPEG: &[u8] = include_bytes!("testdata/steghide-known.jpg");
+const EMPTY_BMP: &[u8] = include_bytes!("testdata/steghide-empty.bmp");
+
+#[test]
+fn steghide_detects_real_headers_without_returning_secrets_or_payloads() {
+    for (format, bytes, phrase, encryption) in [
+        (Jpeg, KNOWN_JPEG, "fixture", "algo=2"),
+        (Bmp, EMPTY_BMP, "", "algo=0"),
+    ] {
+        let pixels = RgbaImageBuffer::new_transparent(0, 0);
+        let report = run_image_deep_search_with_passphrase(format, bytes, &pixels, phrase);
+        let hit = report
+            .findings
+            .iter()
+            .find(|f| f.category == DeepSearchCategory::StegoTool)
+            .unwrap_or_else(|| panic!("missing steghide header: {report:?}"));
+        assert!(hit.headline_zh.contains("steghide"));
+        assert!(hit.tech_spec.contains(encryption), "{}", hit.tech_spec);
+        assert!(hit.carved_bytes.is_none() && hit.copy_text.is_none());
+        assert!(!serde_json::to_string(&report).unwrap().contains("fixture"));
+        let other = run_image_deep_search_with_passphrase(format, bytes, &pixels, "incorrect");
+        assert!(!other
+            .findings
+            .iter()
+            .any(|f| f.category == DeepSearchCategory::StegoTool));
+    }
+    assert!(scan(Jpeg, KNOWN_JPEG).is_empty());
+}
+
+fn commented_jpeg(comment: &[u8]) -> Vec<u8> {
+    let mut bytes = b"\xff\xd8\xff\xfe".to_vec();
+    bytes.extend_from_slice(&((comment.len() + 2) as u16).to_be_bytes());
+    bytes.extend_from_slice(comment);
+    bytes.extend_from_slice(&KNOWN_JPEG[2..]);
+    bytes
+}
+
+#[test]
+fn jpeg_steghide_uses_unpadded_blocks_even_after_progressive_transcoding() {
+    let coefficients = libjpeg_turbo_rs::read_coefficients(KNOWN_JPEG).unwrap();
+    let bytes = libjpeg_turbo_rs::write_coefficients_progressive(&coefficients, None).unwrap();
+    let pixels = RgbaImageBuffer::new_transparent(0, 0);
+    let report = run_image_deep_search_with_passphrase(Jpeg, &bytes, &pixels, "fixture");
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.tech_spec.starts_with("steghide")));
+}
+
+#[test]
+fn f5_default_comment_matches_only_with_combined_java_tables() {
+    // Combine this fixture's two DQT and four DHT segments into one each,
+    // preserving coefficients. This deliberately tests encoder evidence alone.
+    let src = KNOWN_JPEG;
+    let mut jpg = src[..20].to_vec();
+    jpg.extend_from_slice(
+        b"\xff\xfe\x00\x3bCREATOR: gd-jpeg v1.0 (using IJG JPEG v62), quality = 80\n",
+    );
+    jpg.extend_from_slice(b"\xff\xdb\x00\x84");
+    jpg.extend_from_slice(&src[24..89]);
+    jpg.extend_from_slice(&src[93..177]);
+    jpg.extend_from_slice(b"\xff\xc4\x01\xa2");
+    for segment in [181..210, 214..393, 397..426, 430..609, 609..src.len()] {
+        jpg.extend_from_slice(&src[segment]);
+    }
+    image::load_from_memory(&jpg).unwrap();
+    let hits = scan(Jpeg, &jpg);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(offset(&hits[0]), 24);
+    assert!(hits[0].tech_spec.contains("F5 · gd-jpeg"));
+    assert!(hits[0].confidence < 90.);
+}
+
+#[test]
+fn oversized_frame_skips_coefficients_but_keeps_trailer() {
+    let mut bytes = KNOWN_JPEG.to_vec();
+    assert_eq!(&bytes[158..160], b"\xff\xc0");
+    bytes[163..167].fill(0xff);
+    bytes.extend_from_slice(b"flag{trailer}");
+    let report = run_image_deep_search(Jpeg, &bytes, &RgbaImageBuffer::new_transparent(0, 0));
+    assert!(report.scanned_axes_en.contains("steghide skipped"));
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(
+        report.findings[0].copy_text.as_deref(),
+        Some("flag{trailer}")
+    );
+}
+
+#[test]
+fn f5_matches_encoder_comment_once_and_ignores_text_and_trailers() {
+    let weeks = b"JPEG Encoder Copyright 1998, James R. Weeks and BioElectroMech.";
+    let mut bytes = commented_jpeg(weeks);
+    let hits = scan(Jpeg, &bytes);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].category, DeepSearchCategory::StegoTool);
+    assert!(hits[0].headline_en.contains("Possible F5"));
+    assert!(hits[0].carved_bytes.is_none());
+    assert_eq!(offset(&hits[0]), 6);
+    bytes.truncate(bytes.len() - 2);
+    assert!(!scan(Jpeg, &bytes)
+        .iter()
+        .any(|f| f.category == DeepSearchCategory::StegoTool));
+    for comment in [
+        b"F5 steghide 0x73688D".as_slice(),
+        b"CREATOR: gd-jpeg v1.0 (using IJG JPEG v62), quality = 80",
+    ] {
+        let mut clean = commented_jpeg(comment);
+        clean.extend_from_slice(weeks);
+        let found = scan(Jpeg, &clean);
+        assert_eq!(found.len(), 2);
+        assert!(found
+            .iter()
+            .all(|f| f.category == DeepSearchCategory::ContainerData));
+    }
+}
+
 fn offset(finding: &DeepSearchFinding) -> usize {
     let DeepSearchTarget::ChunkStructure {
         file_offset: Some(pos),

@@ -1,3 +1,4 @@
+use crate::components::evidence_text;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +32,8 @@ use lovelypic_core::{
 
 use crate::components::bento::{drawer_section, drawer_section_header, drawer_section_last};
 use crate::components::{
-    ButtonVariant, IconName, InlineSliderState, ToastLevel, bento_divider, chunk_tag_pill,
+    BentoTextInput, ButtonVariant, IconName, InlineSliderState, TextInputEvent, ToastLevel,
+    bento_divider, chunk_tag_pill,
     compact_button, compact_button_with_icon, icon, icon_label, pill_badge,
     render_checker_thumbnail, render_inline_slider, rgba_to_render_image, rounded_button_with_icon,
     segmented_pill_container, segmented_pill_item, status_dot,
@@ -620,7 +622,7 @@ mod qr_panel;
 
 // Raw container fields have file offsets, not pixel coordinates or PNG chunk indices.
 fn can_spotlight(finding: &DeepSearchFinding) -> bool {
-    finding.category != DeepSearchCategory::ContainerData
+    !matches!(finding.category, DeepSearchCategory::ContainerData | DeepSearchCategory::StegoTool)
         || matches!(
             &finding.target,
             DeepSearchTarget::ChunkStructure {
@@ -640,6 +642,7 @@ fn deep_search_category_colors(category: DeepSearchCategory, theme: &ThemeColors
         DeepSearchCategory::PixelBufferFile => (theme.teal_soft, theme.teal),
         DeepSearchCategory::ApngStego => (theme.info_soft, theme.info),
         DeepSearchCategory::ContainerData => (theme.indigo_soft, theme.indigo),
+        DeepSearchCategory::StegoTool => (theme.warning_soft, theme.warning),
     }
 }
 
@@ -984,7 +987,11 @@ pub struct ExpertInspectorView {
     store: Entity<AppStore>,
     repair_scroll_handle: ScrollHandle,
     forensics_scroll_handle: ScrollHandle,
+    inspector_tab: ToolRailTab,
+    finding_list: gpui::ListState,
+    list_report: std::cell::RefCell<std::sync::Weak<forensics::DeepSearchReport>>,
     search_job: Option<gpui::Task<()>>,
+    steghide_input: Entity<BentoTextInput>,
     qr_open: bool,
     qr: qr_panel::QrPanel,
     ai_detect_scroll_handle: ScrollHandle,
@@ -1021,12 +1028,22 @@ pub struct ExpertInspectorView {
 impl ExpertInspectorView {
     pub fn new(store: Entity<AppStore>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let steghide_input = cx.new(|cx| BentoTextInput::new(cx).with_masked_value());
+        cx.subscribe(&steghide_input, |this, _, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Submitted(_)) {
+                this.run_deep_search_action(cx);
+            }
+        }).detach();
 
         Self {
             store,
             repair_scroll_handle: ScrollHandle::new(),
             forensics_scroll_handle: ScrollHandle::new(),
+            inspector_tab: ToolRailTab::Forensics,
+            finding_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(180.)),
+            list_report: Default::default(),
             search_job: None,
+            steghide_input,
             qr_open: false,
             qr: Default::default(),
             ai_detect_scroll_handle: ScrollHandle::new(),
@@ -1127,6 +1144,12 @@ impl ExpertInspectorView {
         let is_repair = active_rail_tab == ToolRailTab::Repair;
         let is_ai_detect = active_rail_tab == ToolRailTab::AiDetect;
         let is_forensics = !is_repair && !is_ai_detect && !self.qr_open;
+        let active_id = self.store.read(cx).active_tab().map(|tab| tab.id);
+        if (!is_forensics || active_id != self.last_checked_ds_rev.map(|key| key.0))
+            && !self.steghide_input.read(cx).value().is_empty()
+        {
+            self.steghide_input.update(cx, |input, cx| input.clear(cx));
+        }
 
         if is_ai_detect {
             let (needs_decode, needs_auth_report) = {
@@ -1486,7 +1509,7 @@ impl ExpertInspectorView {
                 .spawn(async move { std::fs::write(&path, &bytes) })
                 .await;
 
-            let _ = store.update(cx, |store, cx| {
+            store.update(cx, |store, cx| {
                 let lang = store.prefs.lang;
                 match write_res {
                     Ok(()) => {
@@ -1578,7 +1601,7 @@ impl ExpertInspectorView {
 
     /// Scan an immutable snapshot off the UI thread. Keep results on their
     /// source tab, even if the user switches documents while scanning.
-    fn run_deep_search_action(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn run_deep_search_action(&mut self, cx: &mut Context<Self>) {
         if self.search_job.is_some() {
             return;
         }
@@ -1599,6 +1622,11 @@ impl ExpertInspectorView {
             .as_ref()
             .and_then(|d| d.native_samples.clone());
         let has_decoded = decoded.is_some();
+        let passphrase = self.steghide_input.update(cx, |input, cx| {
+            let value = input.value().to_owned();
+            input.clear(cx);
+            value
+        });
         self.search_job = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -1617,7 +1645,9 @@ impl ExpertInspectorView {
                         let bytes = raw.as_deref()?;
                         (
                             generic_image_fingerprint(format, Some(bytes), Some(pixels)),
-                            forensics::run_image_deep_search(format, bytes, pixels),
+                            forensics::run_image_deep_search_with_passphrase(
+                                format, bytes, pixels, &passphrase,
+                            ),
                         )
                     };
                     Some(DeepSearchTabCache {
@@ -1687,7 +1717,11 @@ impl ExpertInspectorView {
         cx.notify();
     }
 
-    fn toggle_finding_spotlight(&mut self, finding: &DeepSearchFinding, cx: &mut Context<Self>) {
+    pub(super) fn toggle_finding_spotlight(
+        &mut self,
+        finding: &DeepSearchFinding,
+        cx: &mut Context<Self>,
+    ) {
         let finding_id = finding.id;
         let spotlight = ActiveStegoSpotlight::from_finding(finding);
         self.store.update(cx, |store, cx| {
@@ -1708,6 +1742,7 @@ impl ExpertInspectorView {
     }
 
     fn toggle_proof_expanded(&mut self, finding_id: u64, cx: &mut Context<Self>) {
+        self.finding_list.remeasure();
         self.store.update(cx, |store, cx| {
             if let Some(cache) = store
                 .active_tab_mut()
@@ -4466,13 +4501,21 @@ impl ExpertInspectorView {
                 Some(header_meta),
                 theme,
             ))
+            .when(matches!(format, ImageSourceFormat::Jpeg | ImageSourceFormat::Bmp), |el| {
+                self.steghide_input.update(cx, |input, _| input.set_theme(*theme));
+                el.child(
+                    div().text_xs().text_color(theme.text_secondary)
+                        .child(tr(lang, "steghide 口令（选填，留空检查空口令）",
+                            "steghide passphrase (optional, defaults to empty)")),
+                ).child(self.steghide_input.clone())
+            })
             .child(trigger_btn);
 
         let hint = match format {
             ImageSourceFormat::Png => tr(lang, "扫描像素位平面、PNG 块、未使用的 IDAT、文件尾与 APNG 帧。", "Inspect bit planes, chunks, unused IDAT, trailers and APNG frames."),
-            ImageSourceFormat::Jpeg => tr(lang, "检查 JPEG 的 APP 段、注释和图像结束后的数据。有损压缩可能改变像素低位。", "Inspect JPEG APP segments, comments and data after EOI. Lossy compression may change low bits."),
+            ImageSourceFormat::Jpeg => tr(lang, "检查 F5 编码器特征、DCT 系数收缩和 steghide 数据头，同时扫描 APP 段、注释和文件尾。", "Check F5 encoder traces, DCT shrinkage and steghide headers, plus APP segments, comments and trailers."),
             ImageSourceFormat::Webp => tr(lang, "检查 WebP 的 RIFF 扩展块和尾部。位平面来自解码帧，有损压缩可能改变低位。", "Inspect WebP RIFF extensions and trailers. Lossy compression may change decoded low bits."),
-            ImageSourceFormat::Bmp => tr(lang, "检查 BMP 像素前间隙、行填充字节、文件尾和像素低位。", "Inspect BMP gaps, row padding, trailers and pixel low bits."),
+            ImageSourceFormat::Bmp => tr(lang, "检查 steghide 数据头、BMP 像素前间隙、行填充、文件尾和像素低位。", "Check steghide headers, BMP gaps, row padding, trailers and pixel low bits."),
             ImageSourceFormat::Gif => tr(lang, "检查 GIF 注释、应用扩展、尾部和当前解码帧的像素低位。", "Inspect GIF comments, extensions, trailers and the decoded frame."),
             ImageSourceFormat::Tiff => tr(lang, "检查 TIFF 文本和私有字段。位平面分析使用解码后的 8 位图像。", "Inspect TIFF text and private fields, plus the decoded 8-bit image."),
             ImageSourceFormat::Other => tr(lang, "检查解码后的像素位平面与隐藏内容。", "Inspect bit planes in the decoded pixels."),
@@ -4543,25 +4586,51 @@ impl ExpertInspectorView {
                         )),
                 );
         } else {
-            let mut cards_col = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .w_full()
-                .min_w_0();
-            for (index, finding) in report.findings.iter().enumerate() {
-                cards_col = cards_col.child(self.render_deep_search_finding_card(
-                    report,
-                    index,
-                    doc,
-                    apng_frame_index,
-                    active_spotlight_id == Some(finding.id),
-                    cache.expanded_proof_ids.contains(&finding.id),
-                    lang,
-                    theme,
-                    cx,
-                ));
+            let has_trailer = !doc.trailing_data.is_empty();
+            let expanded = cache.expanded_proof_ids.clone();
+            let count = report.findings.len();
+            let source = Arc::downgrade(report);
+            if !self.list_report.borrow().ptr_eq(&source) {
+                self.list_report.replace(source);
+                self.finding_list.reset(count);
             }
+            let report = report.clone();
+            let theme = *theme;
+            let render = move |this: &Self, index: usize, cx: &mut Context<Self>| {
+                let id = report.findings[index].id;
+                this.render_deep_search_finding_card(
+                    &report,
+                    index,
+                    has_trailer,
+                    apng_frame_index,
+                    active_spotlight_id == Some(id),
+                    expanded.contains(&id),
+                    lang,
+                    &theme,
+                    cx,
+                )
+            };
+            let cards_col = if count <= 3 {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .children((0..count).map(|i| render(self, i, cx)))
+                    .into_any_element()
+            } else {
+                gpui::list(
+                    self.finding_list.clone(),
+                    cx.processor(move |this, i, _, cx| {
+                        div()
+                            .pb(px(8.))
+                            .child(render(this, i, cx))
+                            .into_any_element()
+                    }),
+                )
+                .w_full()
+                .h(px(460.))
+                .into_any_element()
+            };
             section = section.child(cards_col);
         }
 
@@ -4668,7 +4737,7 @@ impl ExpertInspectorView {
                                     .text_size(px(10.0))
                                     .line_height(px(14.0))
                                     .text_color(theme.text_secondary)
-                                    .child(truncate_chars(hit_text, 200)),
+                                    .child(evidence_text(("stride", idx), hit_text.clone(), theme)),
                             ),
                     );
                 }
@@ -4685,7 +4754,7 @@ impl ExpertInspectorView {
         &self,
         report: &Arc<forensics::DeepSearchReport>,
         index: usize,
-        doc: &PngDocument,
+        has_trailer: bool,
         apng_frame_index: usize,
         is_spotlighted: bool,
         proof_expanded: bool,
@@ -4833,7 +4902,11 @@ impl ExpertInspectorView {
                             .text_color(theme.text_muted)
                             .whitespace_nowrap()
                             .flex_shrink_0()
-                            .child(tr(lang, "提取方式", "Method")),
+                            .child(if finding.category == DeepSearchCategory::StegoTool {
+                                tr(lang, "检测方式", "Detection")
+                            } else {
+                                tr(lang, "提取方式", "Method")
+                            }),
                     )
                     .child(
                         div()
@@ -4886,7 +4959,11 @@ impl ExpertInspectorView {
                     .text_size(px(11.0))
                     .line_height(px(15.5))
                     .text_color(theme.text_secondary)
-                    .child(explain_text),
+                    .child(evidence_text(
+                        ("explanation", finding_id),
+                        explain_text,
+                        theme,
+                    )),
             );
 
         // Row 5: Extracted preview, optional APNG flash chips / ZIP entries, and quick actions
@@ -4908,7 +4985,14 @@ impl ExpertInspectorView {
                     .text_size(px(10.5))
                     .line_height(px(15.0))
                     .text_color(theme.text_primary)
-                    .child(truncate_chars(&finding.preview_text, 260)),
+                    .id(("finding-scroll", finding_id))
+                    .max_h(px(164.))
+                    .overflow_y_scroll()
+                    .child(evidence_text(
+                        ("finding", finding_id),
+                        finding.preview_text.clone(),
+                        theme,
+                    )),
             );
         }
 
@@ -5102,20 +5186,25 @@ impl ExpertInspectorView {
                 chunk_indices,
                 file_offset,
                 ..
-            } if finding.category != DeepSearchCategory::ContainerData
+            } if !matches!(finding.category, DeepSearchCategory::ContainerData | DeepSearchCategory::StegoTool)
                 && (!chunk_indices.is_empty() || file_offset.is_some()) => {
                 Some((chunk_indices.clone(), *file_offset))
             }
             _ => None,
         };
         let show_strip_trailing =
-            finding.category == DeepSearchCategory::IendTrailing && !doc.trailing_data.is_empty();
+            finding.category == DeepSearchCategory::IendTrailing && has_trailer;
+        #[cfg(feature = "workstation")]
+        let ws_connected = crate::workstation::is_connected(cx);
+        #[cfg(not(feature = "workstation"))]
+        let ws_connected = false;
 
         if copy_opt.is_some()
             || open_png_opt.is_some()
             || export_opt.is_some()
             || hex_jump_opt.is_some()
             || show_strip_trailing
+            || ws_connected
         {
             let mut action_row = div()
                 .flex()
@@ -5228,6 +5317,65 @@ impl ExpertInspectorView {
                 );
             }
 
+            #[cfg(feature = "workstation")]
+            if ws_connected {
+                action_row = action_row.child(
+                    compact_button_with_icon(
+                        ("exp-ds-push-ws", finding_id),
+                        IconName::ExternalLink,
+                        tr(lang, "推送到工作台", "Push to Workstation"),
+                        ButtonVariant::SoftAccent,
+                        false,
+                        theme,
+                    )
+                    .h(px(23.0))
+                    .px(px(7.5))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request_pending_action(
+                            PendingAppAction::PushDeepSearchFindingToWorkstation { finding_id },
+                            cx,
+                        );
+                    })),
+                );
+
+                let flag_candidate = finding
+                    .copy_text
+                    .as_deref()
+                    .and_then(crate::workstation::extract_flag_candidate)
+                    .or_else(|| crate::workstation::extract_flag_candidate(&finding.preview_text));
+                if let Some(flag_val) = flag_candidate {
+                    let flag_note = Some(format!("{} · {}", finding.headline_zh, finding.method_zh));
+                    let flag_chunk = match &finding.target {
+                        DeepSearchTarget::ChunkStructure { chunk_indices, .. } => {
+                            chunk_indices.first().copied().map(|i| i as u32)
+                        }
+                        _ => None,
+                    };
+                    action_row = action_row.child(
+                        compact_button_with_icon(
+                            ("exp-ds-push-flag", finding_id),
+                            IconName::Sparkles,
+                            tr(lang, "推送 Flag", "Push Flag"),
+                            ButtonVariant::Primary,
+                            false,
+                            theme,
+                        )
+                        .h(px(23.0))
+                        .px(px(7.5))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request_pending_action(
+                                PendingAppAction::PushFlagToWorkstation {
+                                    flag: flag_val.clone(),
+                                    note: flag_note.clone(),
+                                    chunk_index: flag_chunk,
+                                },
+                                cx,
+                            );
+                        })),
+                    );
+                }
+            }
+
             row5_result = row5_result.child(action_row);
         }
 
@@ -5237,7 +5385,13 @@ impl ExpertInspectorView {
         let hover_bg = theme.surface_hover;
 
         let row6_proof = has_proof_section.then(|| {
-            let toggle_text = if is_pixel_region {
+            let toggle_text = if finding.category == DeepSearchCategory::StegoTool {
+                if proof_expanded {
+                    tr(lang, "收起检测依据", "Hide evidence")
+                } else {
+                    tr(lang, "查看检测依据", "Show evidence")
+                }
+            } else if is_pixel_region {
                 if proof_expanded {
                     tr(lang, "收起逐像素还原演示", "Hide Pixel Reconstruction Demo")
                 } else {
@@ -6523,11 +6677,18 @@ impl ExpertInspectorView {
                         .text_size(px(10.5))
                         .line_height(px(14.5))
                         .text_color(theme.text_primary)
-                        .child(if res.ascii_preview.is_empty() {
-                            "—".to_string()
-                        } else {
-                            truncate_chars(&res.ascii_preview, 200)
-                        }),
+                        .id("lsb-ascii-scroll")
+                        .max_h(px(120.))
+                        .overflow_y_scroll()
+                        .child(evidence_text(
+                            "lsb-ascii",
+                            if res.ascii_preview.is_empty() {
+                                "—".to_string()
+                            } else {
+                                res.ascii_preview.clone()
+                            },
+                            theme,
+                        )),
                 )
                 .child(bento_divider(theme))
                 .child(
@@ -6539,11 +6700,18 @@ impl ExpertInspectorView {
                         .text_size(px(10.0))
                         .line_height(px(14.0))
                         .text_color(theme.text_muted)
-                        .child(if res.hex_preview.is_empty() {
-                            "—".to_string()
-                        } else {
-                            truncate_chars(&res.hex_preview, 180)
-                        }),
+                        .id("lsb-hex-scroll")
+                        .max_h(px(120.))
+                        .overflow_y_scroll()
+                        .child(evidence_text(
+                            "lsb-hex",
+                            if res.hex_preview.is_empty() {
+                                "—".to_string()
+                            } else {
+                                res.hex_preview.clone()
+                            },
+                            theme,
+                        )),
                 )
         } else {
             div()
@@ -7378,7 +7546,11 @@ impl ExpertInspectorView {
     ) -> Div {
         let (id_prefix, title) = id_and_title;
         let (lang, theme) = lang_and_theme;
-        let preview = truncate_chars(&full_text, max_preview_chars);
+        let preview = if full_text.len() <= 64 * 1024 {
+            full_text.clone()
+        } else {
+            truncate_chars(&full_text, max_preview_chars)
+        };
         let copy_val = full_text;
         let (copy_toast_zh, copy_toast_en) = copy_toast;
         div()
@@ -7438,7 +7610,10 @@ impl ExpertInspectorView {
                     .text_size(px(10.5))
                     .line_height(px(15.0))
                     .text_color(theme.text_primary)
-                    .child(preview),
+                    .id((id_prefix, 0usize))
+                    .max_h(px(190.))
+                    .overflow_y_scroll()
+                    .child(evidence_text((id_prefix, 1usize), preview, theme)),
             )
     }
 
@@ -10714,8 +10889,10 @@ impl ExpertInspectorView {
             );
 
         // Action Row: Primary Workbench CTA + Secondary Export HTML + small JSON button
-        let action_row = div()
+        #[allow(unused_mut)]
+        let mut action_row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(5.0))
             .w_full()
@@ -10768,6 +10945,28 @@ impl ExpertInspectorView {
                     this.request_pending_action(PendingAppAction::ExportAuthenticityJson, cx);
                 })),
             );
+        #[cfg(feature = "workstation")]
+        if crate::workstation::is_connected(cx) {
+            action_row = action_row.child(
+                compact_button_with_icon(
+                    "v2-auth-push-ws",
+                    IconName::ExternalLink,
+                    tr(lang, "推送到工作台", "Workstation"),
+                    ButtonVariant::SoftAccent,
+                    false,
+                    theme,
+                )
+                .flex_shrink_0()
+                .overflow_hidden()
+                .px(px(7.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.request_pending_action(
+                        PendingAppAction::PushAuthenticityToWorkstation,
+                        cx,
+                    );
+                })),
+            );
+        }
 
         // 4 Compact Segmented Sub-Tabs
         let active_subtab = snap.authenticity_subtab;
@@ -13471,10 +13670,17 @@ impl Render for ExpertInspectorView {
             (
                 store.prefs.theme_colors(),
                 store.prefs.lang,
-                store.prefs.active_rail_tab,
+                if store.prefs.dock.enabled
+                    && !ToolRailTab::ANALYSIS_TABS.contains(&store.prefs.active_rail_tab)
+                {
+                    self.inspector_tab
+                } else {
+                    store.prefs.active_rail_tab
+                },
             )
         };
 
+        self.inspector_tab = active_rail_tab;
         self.sync_state_with_active_tab(active_rail_tab, window, cx);
         self.sync_qr_source(window, cx);
 
@@ -13684,6 +13890,7 @@ impl Render for ExpertInspectorView {
                             .size(px(26.0))
                             .rounded(px(7.0))
                             .flex_shrink_0()
+                            .when(self.store.read(cx).prefs.dock.enabled, |el| el.hidden())
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -13877,6 +14084,7 @@ mod tests {
             DeepSearchCategory::PixelBufferFile,
             DeepSearchCategory::ApngStego,
             DeepSearchCategory::ContainerData,
+            DeepSearchCategory::StegoTool,
         ];
         for theme in [ThemeColors::light(), ThemeColors::dark()] {
             for cat in cats {

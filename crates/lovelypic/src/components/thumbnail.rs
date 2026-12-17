@@ -17,8 +17,7 @@ use crate::theme::{
 
 /// Converts an RGBA8 `RgbaImageBuffer` into a GPUI `Arc<RenderImage>`.
 ///
-/// GPUI 0.2.2 on Windows D3D11 expects **straight-alpha BGRA** (`DXGI_FORMAT_B8G8R8A8_UNORM`)
-/// packed inside `image::RgbaImage`.
+/// GPUI expects straight-alpha BGRA bytes inside `image::RgbaImage`.
 pub fn rgba_to_render_image(buf: &RgbaImageBuffer) -> Arc<RenderImage> {
     if buf.width == 0 || buf.height == 0 || buf.pixels.len() < 4 {
         let fallback = RgbaImage::from_raw(1, 1, vec![0, 0, 0, 0]).expect("1x1 fallback");
@@ -338,4 +337,22 @@ pub fn mini_before_after_card(
                     .child(subtitle_str),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpui_frame_preserves_straight_alpha_and_uses_bgra() {
+        let pixels = vec![240, 90, 30, 128, 18, 52, 86, 0];
+        let source = RgbaImageBuffer::from_raw(2, 1, pixels).unwrap();
+        let image = rgba_to_render_image(&source);
+
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!(
+            image.as_bytes(0).unwrap(),
+            &[30, 90, 240, 128, 86, 52, 18, 0]
+        );
+    }
 }

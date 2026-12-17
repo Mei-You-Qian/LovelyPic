@@ -18,12 +18,12 @@
 
 ## 下载与升级
 
-[最新版](https://github.com/Tokeii0/LovelyPic/releases/latest) · [v0.0.7 更新记录](https://github.com/Tokeii0/LovelyPic/releases/tag/v0.0.7) · [从源码构建](#从源码构建)
+[最新版](https://github.com/Tokeii0/LovelyPic/releases/latest) · [v0.0.8 更新记录](https://github.com/Tokeii0/LovelyPic/releases/tag/v0.0.8) · [从源码构建](#从源码构建)
 
-| Windows x64 · v0.0.7 | 使用方法 | 文件校验 |
+| Windows x64 · v0.0.8 | 使用方法 | 文件校验 |
 | --- | --- | --- |
-| [下载桌面版 EXE](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.7/LovelyPic-v0.0.7-windows-x64.exe) | 下载后直接运行。内置增强扫码组件，首次使用 AI 检测时按需下载模型。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.7/LovelyPic-v0.0.7-windows-x64.exe.sha256) |
-| [下载命令行版 ZIP](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.7/LovelyPic-CLI-v0.0.7-windows-x64.zip) | 解压后运行 `lovelypic-cli.exe --help`，可用脚本批量处理图片。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.7/LovelyPic-CLI-v0.0.7-windows-x64.zip.sha256) |
+| [下载桌面版 EXE](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.8/LovelyPic-v0.0.8-windows-x64.exe) | 下载后直接运行。内置增强扫码组件，首次使用 AI 检测时按需下载模型。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.8/LovelyPic-v0.0.8-windows-x64.exe.sha256) |
+| [下载命令行版 ZIP](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.8/LovelyPic-CLI-v0.0.8-windows-x64.zip) | 解压后运行 `lovelypic-cli.exe --help`，可用脚本批量处理图片。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.8/LovelyPic-CLI-v0.0.8-windows-x64.zip.sha256) |
 
 **从 LovelyPNG 升级**　项目自 v0.0.7 起更名为 LovelyPic。老用户可以在应用内检查更新，无需手动迁移设置、模型或校准记录。程序优先读取新目录中的数据，缺少某一项时会继续使用旧目录中的对应文件。
 
@@ -36,6 +36,7 @@
 | 想做什么 | 从这里开始 |
 | --- | --- |
 | 识别普通码或艺术二维码 | 按 `Ctrl+5` 打开[二维码解析](#二维码解析)。普通码选「快速」，融入插画的二维码选「增强扫码」。 |
+| 修补破损的二维码 | 在「二维码解析」中选[修补](#修补破损的二维码)，查看改动位置，将修补结果另存为 PNG。 |
 | 查找隐藏的文字或文件 | 按 `Ctrl+5` 打开[隐写分析](#隐写分析)，点击「开始深度搜索」，按位置和提取方式查看结果。 |
 | 判断图片是否由 AI 生成 | 打开「专家模式 → 真伪取证与溯源」，先看来源记录，再看[模型分数和分歧](#如何看-ai-检测结果)。 |
 | 查看哪些区域影响了分数 | 在「AI 模型」中打开[分数影响图](#哪些区域影响了-ai-分数)，点击高亮区域对比模糊前后的分数。 |
@@ -53,13 +54,19 @@
 | 文件格式 | 原文件检查范围 |
 | --- | --- |
 | PNG / APNG | 原生位深、数据块、IDAT 余留、IEND 后数据及动画帧特征 |
-| JPEG / JPG | APP 标记段、COM 注释和 EOI 后数据 |
+| JPEG / JPG | F5 编码器特征与系数收缩、steghide 数据头、APP 标记段、COM 注释和 EOI 后数据 |
 | WebP | RIFF 扩展块、对齐和容器尾部 |
-| BMP | 像素前间隙、逐行填充和文件尾 |
+| BMP | steghide 数据头、像素前间隙、逐行填充和文件尾 |
 | GIF | 注释、应用扩展和结束标记后的数据 |
 | TIFF | 经典 TIFF 的图像目录、文本和私有字段 |
 
-PNG 以外的位平面与 LSB 分析使用解码后的 8 位 RGBA。GIF、动画 WebP 和多页 TIFF 只分析当前导入的解码帧。JPEG 和有损 WebP 的像素低位可能已改变。当前未实现 JPEG DCT 系数提取或加密隐写解密。
+**F5** 检查 JPEG 主图的编码器注释和标记段布局。样本充足时，还会读取原始量化 DCT 系数，将亮度网格横纵各平移 4 像素，按原量化表比较三个低频位置的系数分布。其他软件也可能使用同一编码器，重复压缩也会改变系数分布。「疑似 F5」需要进一步复核，分数仅供排序。
+
+**steghide** 支持 JPEG 和未压缩的 1、4、8、24 位 BMP。默认检查空口令。如果知道原口令，可在「深度搜索」输入后重新搜索，提交后输入框会清空。检测会核对数据头魔数、版本、加密参数与长度，不解密或导出隐藏内容。口令不匹配或数据头受损时可能漏检。
+
+命令行执行 `lovelypic-cli scan photo.jpg image.bmp` 即可检查。加上 `--steghide-stdin` 可从标准输入读取一行 UTF-8 口令，应用于这一批图片。查看 JSON 中的 `hidden_data.scanned` 和 `hidden_data.findings`。两种检测均在本地运行，无需安装 Java 或 steghide。
+
+JPEG 系数检测支持常见的 8 位顺序和渐进式编码。主图超过 64 MiB、16,777,216 像素或系数缓冲区上限时，跳过系数检测，保留编码器特征检查。PNG 以外的位平面与 LSB 分析使用解码后的 8 位 RGBA。GIF、动画 WebP 和多页 TIFF 只分析当前导入的解码帧。JPEG 和有损 WebP 的像素低位可能已改变。
 
 非 PNG 容器扫描最多检查 16 MiB 字段并显示 24 条容器线索，每条最多导出 4 MiB，合计最多 8 MiB。达到限制时只展示预览，避免导出截断数据。超出 16,777,216 像素时跳过完整像素缓冲区搜索，保留位平面扫描。
 
@@ -70,10 +77,19 @@ PNG 以外的位平面与 LSB 分析使用解码后的 8 位 RGBA。GIF、动画
 | 快速 | 使用 Rust 解码器 `quircs` 扫描可见二维码，支持多码、反色和镜像 |
 | 增强扫码 | 小码、低对比度、光照不均或艺术二维码。OpenCV 微信扫码和 `quircs` 共同尝试反色、调整亮度、分离通道、局部二值化、模糊和缩放 |
 | 位平面 | 透明度通道及 R、G、B、A 各通道最低 4 位中可见的二维码 |
+| 修补 | 单个标准二维码的定位方块缺失、白边被裁掉或局部污损 |
 
-点击「解析二维码」。快速解析未读出内容时，可直接点击「改用增强扫码」。多码图片可逐项查看位置、裁剪预览和内容。可以复制文本或十六进制，或导出原始字节。程序不会自动访问二维码中的链接。APNG 请先暂停在目标帧。扫描工作图的长边最多 2048 像素，过小的二维码可裁切后复测。
+使用前三种模式时，点击「解析二维码」。快速解析未读出内容时，可直接点击「改用增强扫码」。多码图片可逐项查看位置、裁剪预览和内容。可以复制文本或十六进制，或导出原始字节。程序不会自动访问二维码中的链接。APNG 请先暂停在目标帧。扫描工作图的长边最多 2048 像素，过小的二维码可裁切后复测。
 
 「增强扫码」沿用 [LoveLy-QRCode-Scanner](https://github.com/Tokeii0/LoveLy-QRCode-Scanner) 的 [OpenCV WeChatQRCode](https://github.com/opencv/opencv_contrib/tree/4.13.0/modules/wechat_qrcode) 引擎，内置[微信检测和超分辨率模型](https://github.com/WeChatCV/opencv_3rdparty/tree/a8b69ccc738421293254aec5ddb38bd523503252)。检测模型定位二维码。小码首次解码失败时，OpenCV 可按需用超分辨率模型放大后重试。识别效果取决于原图保留的细节。
+
+### 修补破损的二维码
+
+1. 尽量将二维码摆正。图片中有多个码或背景杂乱时，先裁出要修补的单个二维码，保留完整边缘。
+2. 按 **Ctrl+5**，选择「二维码解析 → 修补 → 修补二维码」。程序会补齐定位方块等固定图案，尝试用码内的纠错信息恢复数据，再生成带白边的黑白二维码。
+3. 查看回读结果。点击「标出改动」可查看与采样网格相比发生变化的小格。蓝色表示补黑，橙色表示补白。「另存 PNG」和「在新标签打开」都使用无标记的黑白图，原图保持不变。
+
+**已回读验证** 表示重新扫描生成的图片，读出的码字与纠错结果一致。若损坏超过纠错能力，界面会提示 **仅供预览**，候选图仍可能无法识别。原始数据已经丢失时，程序无法凭空还原内容。
 
 - 对于融入插画纹理的艺术码，建议先用完整原图尝试「增强扫码」。常规扫描没有结果时，程序会自动缩小图片，再组合提亮或对比度调整、模糊和反色进行重试。结果卡片显示命中的处理方式，位置仍按原图像素标注。
 - 结果卡片标注「微信 · OpenCV」、`quircs` 或「双引擎一致」。两个引擎在相同位置读出相同字节才合并，同一内容出现在不同位置会分别列出。只有 `quircs` 返回了版本号才会显示 QR 版本。
@@ -87,6 +103,15 @@ PNG 以外的位平面与 LSB 分析使用解码后的 8 位 RGBA。GIF、动画
 - **PNG 修复**　结合 IHDR 校验值与 IDAT 扫描行推算候选宽高，拖动画布边缘预览对齐效果。支持尝试恢复截断文件、校正数据块顺序和还原 Apple CgBI。建议将修复结果另存为新文件。
 - **PNG 与 APNG 编辑**　拖动或临时禁用数据块，实时查看画布变化。还可编辑动画帧和调色板、无损压缩图片、清理隐私元数据。
 - **图像对比**　同步缩放和平移两张图片，结合差异图、SSIM、pHash、dHash、PSNR 和颜色直方图检查细微变化。
+
+### 布局与长内容操作
+
+- 拖动左侧工具栏和画布之间的分隔线，松开后会保存宽度。打开图片后点击顶栏的「专业布局」，可以同时查看图片工具、画布、取证面板和底部的 HEX、扫描线、提取结果。拖动标签可以重新停靠，双击标签可放大或还原。下次启动会沿用布局，点击「重置布局」恢复默认排列。
+- 拖选二维码内容、鉴定报告、元数据或提取结果中的文字，按 `Ctrl+C` 复制选区。`Ctrl+Shift+F` 在当前 PNG 的原始数据块中定位选区的 UTF-8 字节。经压缩、转码或推断出的内容可能没有原始匹配。连接取证工作台时，可选中 Flag 后按 `Ctrl+Shift+P` 推送匹配到的 Flag。
+- 打开 tEXt、zTXt 或 iTXt 数据块后，可以直接编辑多行文本。`Ctrl+F` 支持全词查找，`Ctrl+Z` 和 `Ctrl+Y` 撤销、重做。JSON 支持高亮和折叠，「格式化 JSON」只调整字符串外的空白，点击保存才会写入数据块。
+- HEX 和扫描线按可见范围渲染，支持滚动和直接跳转。HEX 偏移量支持十进制及 `0x` 前缀，扫描线行号从 0 开始。底部预览中点击偏移量或行号可打开相应的编辑器。面板变窄时，HEX 会自动减少每行字节数，保留完整的 ASCII 列。
+- 输入 HEX 字节、偏移量、扫描线行号、图像尺寸、颜色和 APNG 参数时，格式或范围有误会在输入框旁提示。
+- 批量鉴定可按原始顺序、文件名或模型分数排序，筛出有生成标记、模型分数至少 50% 或处理出错的文件。筛选方便逐项复核，导出的清单和关联图保留全部结果及原始编号。
 
 ## 如何看 AI 检测结果
 
@@ -142,7 +167,7 @@ GPU 运行库下载后会校验 SHA-256，并存放在 `%APPDATA%\LovelyPic\mode
 
 ## 从源码构建
 
-安装 [Rust 工具链](https://rustup.rs/)（stable）和 Windows MSVC C++ 构建工具。Windows x64 MSVC 默认启用 `wechat-qr`，请确保命令行能找到 CMake 3.20+ 和 Ninja。首次构建会下载校验过的 OpenCV 4.13.0、opencv_contrib 源码和四个微信模型文件，约 145 MiB。静态编译的扫码程序和模型缓存在 `target/wechat/runtime`，并嵌入最终的单个 EXE。
+安装 [rustup](https://rustup.rs/) 和 Windows MSVC C++ 构建工具。在项目目录运行 Cargo 时，rustup 会按 [rust-toolchain.toml](rust-toolchain.toml) 选择 Rust 1.100.0。Windows x64 MSVC 默认启用 `wechat-qr`，请确保命令行能找到 CMake 3.20+ 和 Ninja。首次构建会下载校验过的 OpenCV 4.13.0、opencv_contrib 源码和四个微信模型文件，约 145 MiB。静态编译的扫码程序和模型缓存在 `target/wechat/runtime`，并嵌入最终的单个 EXE。
 
 ```powershell
 git clone https://github.com/Tokeii0/LovelyPic.git
@@ -160,6 +185,17 @@ cargo build --locked --release -p lovelypic --no-default-features
 
 其他平台或关闭默认功能时，「增强扫码」保留多轮预处理和 `quircs` 扫描。「快速」和「位平面」不依赖微信模型。微信引擎与相关组件的许可说明在 `target/wechat/runtime/NOTICE.txt` 中。
 
+### 桌面交互测试
+
+安装 Python 3.10 或以上版本后，在项目根目录执行以下命令。脚本通过 GPUI Kit Driver 操作测试窗口，使用临时配置目录和生成的 PNG，不改动用户的图片和设置。测试覆盖 1440 × 810 和最小窗口 1120 × 630。常规构建不启用 Driver。
+
+```powershell
+cargo build --locked -p lovelypic --features ui-driver
+python scripts/gpui_driver.py
+```
+
+发布版默认使用 GPUI 0.3.0。与 GPUI Fast 的对比结果和复现步骤见 [Windows GPUI 测试记录](docs/gpui-performance.md)。
+
 ## 命令行工具
 
 在解压后的目录打开 PowerShell，将示例文件名换成本地图片路径。如果从源码构建，请先在项目根目录运行 `cargo build --locked --release -p lovelypic-cli`，再进入 `target/release`。
@@ -167,10 +203,13 @@ cargo build --locked --release -p lovelypic --no-default-features
 ```powershell
 .\lovelypic-cli.exe --help
 .\lovelypic-cli.exe decode --deep code.png
+.\lovelypic-cli.exe qr-repair --out repaired.png damaged.png
 .\lovelypic-cli.exe report --out report.docx a.jpg b.png
 ```
 
 `decode` 使用 rxing 读取二维码、Data Matrix、Aztec、PDF417 和一维条码等，输出 JSON。`--deep` 会额外扫描颜色通道和位平面。遇到融入插画的艺术码，请在桌面端使用「增强扫码」调用 OpenCV 微信模型。
+
+`qr-repair` 只写入新文件。JSON 中的 `verified` 表示是否通过回读验证，`version` 是二维码版本，`changed_modules` 是改动的格数。`verified` 为 `false` 时，输出仅为候选图，`codes` 为空。
 
 ## 用本地样图复核模型分数
 
@@ -207,7 +246,7 @@ cargo test --locked --release -p lovelypic offline_batch_scan -- --ignored --noc
 | Crate | 说明 |
 | --- | --- |
 | `crates/lovelypic-core` | PNG / APNG 解析与修复、图像取证、C2PA 校验、隐写分析、条码解码和报告生成 |
-| `crates/lovelypic` | 基于 GPUI 的桌面界面、交互画布、本地 ONNX 推理和 OpenCV 增强扫码 |
+| `crates/lovelypic` | 基于 [GPUI Kit 1.0](https://github.com/longbridge/gpui-kit/releases/tag/v1.0.0)（GPUI 0.3.0）的桌面界面、交互画布、本地 ONNX 推理和 OpenCV 增强扫码 |
 | `crates/lovelypic-cli` | 命令行图像分析、条码解码、PNG 修复与 Word 报告导出 |
 
 ---

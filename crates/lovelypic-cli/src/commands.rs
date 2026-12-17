@@ -1,17 +1,19 @@
 use crate::load::{load, looks_like_png, Format, LoadedImage};
 use crate::{write_file, Options};
 use lovelypic_core::barcode::{
-    repair_qr_finder_patterns, scan_barcodes_safe, supported_barcode_formats, BarcodeScanLevel,
+    repair_qr_with_progress, scan_barcodes_safe, supported_barcode_formats, BarcodeScanLevel,
 };
 use lovelypic_core::forensics::{
     extract_custom_lsb_native, inspect_trailing_data, render_bit_plane_native,
-    run_deep_search_native, BitPlaneChannel, CustomLsbConfig, DeepSearchFinding, ZstegScanOrder,
+    run_deep_search_native, run_image_deep_search_with_passphrase, BitPlaneChannel,
+    CustomLsbConfig, DeepSearchFinding, ZstegScanOrder,
 };
 use lovelypic_core::{
     analyze_authenticity_generic, analyze_authenticity_png, apply_dimension_candidate,
-    auto_repair_png, decode_document, encode_rgba_to_png_bytes, recover_dimensions_by_crc,
-    repair_raw_file_bytes, solve_dimensions_from_idat, validate_document, AuthenticityReport,
-    FileContextHint, ImageSourceFormat, PngDocument, PreviewOptions,
+    auto_repair_png, decode_document, encode_rgba_to_png_bytes, hex_encode,
+    recover_dimensions_by_crc, repair_raw_file_bytes, sha256, solve_dimensions_from_idat,
+    validate_document, AuthenticityReport, FileContextHint, ImageSourceFormat, PngDocument,
+    PreviewOptions,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -50,15 +52,25 @@ pub fn analyze(image: &LoadedImage, path: &str) -> AuthenticityReport {
     if let Some(doc) = &image.doc {
         return analyze_authenticity_png(doc, &image.raw, Some(&image.rgba), context, 90, 15.0);
     }
-    let format = match image.format {
+    analyze_authenticity_generic(
+        &image.raw,
+        &image.rgba,
+        source_format(image.format),
+        context,
+        90,
+        15.0,
+    )
+}
+
+fn source_format(format: Format) -> ImageSourceFormat {
+    match format {
         Format::Png => ImageSourceFormat::Png,
         Format::Jpeg => ImageSourceFormat::Jpeg,
         Format::Webp => ImageSourceFormat::Webp,
         Format::Gif => ImageSourceFormat::Gif,
         Format::Bmp => ImageSourceFormat::Bmp,
         Format::Tiff => ImageSourceFormat::Tiff,
-    };
-    analyze_authenticity_generic(&image.raw, &image.rgba, format, context, 90, 15.0)
+    }
 }
 
 fn level(options: &Options) -> BarcodeScanLevel {
@@ -82,9 +94,21 @@ pub fn decode(options: &Options) -> Result<Value, String> {
 }
 
 pub fn scan(options: &Options) -> Result<Value, String> {
+    let images = options.images()?;
+    let line = if options.has("steghide-stdin") {
+        std::io::stdin()
+            .lines()
+            .next()
+            .ok_or("Expected one line on stdin for --steghide-stdin")?
+            .map_err(|_| "Cannot read steghide passphrase")?
+    } else {
+        String::new()
+    };
+    // PowerShell may prefix UTF-8 pipes with a BOM. Spaces are significant.
+    let phrase = line.strip_prefix('\u{feff}').unwrap_or(&line);
     let mut results = Vec::new();
-    for (index, file) in options.images()?.iter().enumerate() {
-        results.push(scan_one(file, options, index).map_err(|e| format!("{file}: {e}"))?);
+    for (index, file) in images.iter().enumerate() {
+        results.push(scan_one(file, options, index, phrase).map_err(|e| format!("{file}: {e}"))?);
     }
     Ok(if results.len() == 1 {
         results.remove(0)
@@ -93,28 +117,31 @@ pub fn scan(options: &Options) -> Result<Value, String> {
     })
 }
 
-fn scan_one(path: &str, options: &Options, index: usize) -> Result<Value, String> {
+fn scan_one(path: &str, options: &Options, index: usize, phrase: &str) -> Result<Value, String> {
     let started = std::time::Instant::now();
     let zh = options.chinese();
     let image = load(Path::new(path))?;
-    let deep = run_deep_search_native(
-        image.doc.as_ref().unwrap_or(&PngDocument::new_empty()),
-        Some(&image.rgba),
-        image.native.as_ref(),
-    );
-    let scanned = match (image.doc.is_some(), zh) {
-        (true, true) => deep.scanned_axes_zh.as_str(),
-        (true, false) => deep.scanned_axes_en.as_str(),
-        (false, true) => "仅扫描解码帧的像素位平面和像素缓冲区，不分析 PNG 数据块或 JPEG DCT 系数",
-        (false, false) => {
-            "Decoded frame bit planes and pixel buffer only; no PNG chunks or JPEG DCT coefficients"
-        }
+    let deep = if let Some(doc) = &image.doc {
+        run_deep_search_native(doc, Some(&image.rgba), image.native.as_ref())
+    } else {
+        run_image_deep_search_with_passphrase(
+            source_format(image.format),
+            &image.raw,
+            &image.rgba,
+            phrase,
+        )
+    };
+    let scanned = if zh {
+        &deep.scanned_axes_zh
+    } else {
+        &deep.scanned_axes_en
     };
     let findings: Vec<_> = deep.findings.iter().map(|f| json!({
         "id":f.id, "category": if zh {f.category.label_zh()} else {f.category.label_en()},
         "confidence":f.confidence,"headline":if zh {&f.headline_zh} else {&f.headline_en},
         "location":if zh {&f.where_zh} else {&f.where_en},"method":if zh {&f.method_zh} else {&f.method_en},
-        "technical":f.tech_spec,"preview":f.preview_text,"copy_text":f.copy_text,
+        "technical":f.tech_spec,"explanation":if zh {&f.explain_zh} else {&f.explain_en},
+        "preview":f.preview_text,"copy_text":f.copy_text,
         "carved_file_type":f.carved_extension,"carved_bytes":f.carved_bytes.as_ref().map(Vec::len),
         "zip_entries":f.zip_entries.iter().map(|(name,_)| name).collect::<Vec<_>>(),"contains_image":f.openable_png_bytes.is_some()
     })).collect();
@@ -171,9 +198,10 @@ fn scan_one(path: &str, options: &Options, index: usize) -> Result<Value, String
             extract_finding(finding, &dir, &mut extracted)?;
         }
     }
+    let file_sha256 = hex_encode(&sha256(&image.raw));
     Ok(json!({
         "tool":"lovelypic-cli","version":crate::VERSION,"language":if zh {"zh"} else {"en"},
-        "file":path,"format":image.format.name(),"file_size":image.raw.len(),"width":image.rgba.width,"height":image.rgba.height,
+        "file":path,"format":image.format.name(),"file_size":image.raw.len(),"sha256":file_sha256,"width":image.rgba.width,"height":image.rgba.height,
         "repaired_to_decode":image.repaired,"structure":image.doc.as_ref().map(|doc|structure_json(doc,zh)),
         "hidden_data":{"scanned":scanned,"finding_count":findings.len(),"findings":findings},
         "barcodes":barcodes,"embedded_barcodes":embedded_codes,"extracted_files":extracted,"elapsed_ms":started.elapsed().as_millis(),
@@ -427,12 +455,15 @@ pub fn qr_repair(options: &Options) -> Result<Value, String> {
     let path = options.one_image("qr-repair")?;
     let out = options.need("out")?;
     let image = load(Path::new(path))?;
-    let result = repair_qr_finder_patterns(&image.rgba).ok_or("No QR finder repair candidate")?;
+    let result = repair_qr_with_progress(&image.rgba, |_, _| true)?
+        .ok_or("No QR grid found. Crop to a single damaged QR code and retry.")?;
     write_file(
         out,
         &encode_rgba_to_png_bytes(&result.image).map_err(|e| e.to_string())?,
     )?;
-    Ok(
-        json!({"file":path,"out":out,"mode":result.mode,"module_px":result.module_px,"codes":result.decoded}),
-    )
+    Ok(json!({
+        "file": path, "out": out, "mode": result.mode, "module_px": result.module_px,
+        "version": result.version, "changed_modules": result.changed_modules.len(),
+        "verified": !result.decoded.is_empty(), "codes": result.decoded
+    }))
 }

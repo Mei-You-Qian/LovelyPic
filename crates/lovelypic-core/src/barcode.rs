@@ -528,16 +528,24 @@ pub fn crop_barcode_region(img: &RgbaImageBuffer, hit: &DecodedBarcode) -> RgbaI
 pub struct QrFinderRepair {
     /// The repaired black-and-white image, with a 4-module quiet zone.
     pub image: RgbaImageBuffer,
-    /// What the repaired image decodes to; empty when the code is damaged beyond its finders.
+    /// A fresh decode of the rendered result. Empty for an unverified preview.
     pub decoded: Vec<DecodedBarcode>,
     /// Estimated width of one module in the input image, in pixels.
     pub module_px: f32,
     pub mode: QrRepairMode,
+    /// QR version inferred from the grid size. Only confirmed when decoded is nonempty.
+    #[serde(default)]
+    pub version: u8,
+    /// Changed module coordinates, excluding the four-module margin.
+    #[serde(default)]
+    pub changed_modules: Vec<(u8, u8)>,
 }
 
 /// How [`repair_qr_finder_patterns`] restored the finder patterns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum QrRepairMode {
+    /// The detector could still sample the original, possibly skewed grid.
+    Rectified,
     /// The input held the whole code with blank corners; finders were drawn over them.
     DrawnOnCorners,
     /// The input held the inner part of a code; a frame with the three finders was added around it.
@@ -547,75 +555,24 @@ pub enum QrRepairMode {
 impl QrRepairMode {
     pub fn label_zh(self) -> &'static str {
         match self {
-            QrRepairMode::DrawnOnCorners => "在三个角上补回定位符",
+            QrRepairMode::Rectified => "校正码面与白边",
+            QrRepairMode::DrawnOnCorners => "补全定位图案与白边",
             QrRepairMode::Framed { .. } => "在外围加上带定位符的边框",
         }
     }
 
     pub fn label_en(self) -> &'static str {
         match self {
-            QrRepairMode::DrawnOnCorners => "Finders drawn on the three corners",
+            QrRepairMode::Rectified => "Rectified grid and margin",
+            QrRepairMode::DrawnOnCorners => "Rebuilt finders and margin",
             QrRepairMode::Framed { .. } => "Finder frame added around the image",
         }
     }
 }
 
-/// Rebuilds the finder patterns of a QR code whose three corner patterns are missing, then decodes
-/// the result.
-///
-/// The module size is estimated from the lengths of the black and white runs in the image, and
-/// both ways of losing the finders are tried: the code is complete but its corners are blank, or
-/// the image is the inner part of a code. Each reconstruction is decoded and the first one that
-/// reads is returned. When none reads, the most plausible reconstruction is still returned with an
-/// empty [`QrFinderRepair::decoded`], so that it can be inspected or saved.
-///
-/// Returns `None` when the image has no dark pixels or is too small to contain a code.
-pub fn repair_qr_finder_patterns(img: &RgbaImageBuffer) -> Option<QrFinderRepair> {
-    if !valid_image(img) {
-        return None;
-    }
-    let gray = to_gray(img);
-    let (bw, bh, bits) = binarize(&gray, otsu_threshold(&gray));
-    let (cx, cy, cw, ch) = dark_bbox(&bits, bw, bh)?;
-    if cw < 7 || ch < 7 {
-        return None;
-    }
-    let content = crop_bits(&bits, bw, cx, cy, cw, ch);
-    if content.iter().all(|&bit| bit == 1) {
-        return None;
-    }
+mod repair;
 
-    // A reconstruction is only worth decoding when it turns the dark pixels into a code of a
-    // valid size; the decoder confirms each one.
-    let candidates = repair_candidates(&content, cw, ch);
-    // Never expand arbitrary photo pixels into an unbounded module grid.
-    let mut fallback: Option<QrFinderRepair> = None;
-    for candidate in candidates.into_iter().take(24) {
-        let RepairCandidate {
-            module_px, mode, ..
-        } = candidate;
-        let (grid, width, height) =
-            rebuild_with_finders(&bits, bw, bh, (cx, cy, cw, ch), candidate);
-        let image = render_bits_as_rgba(&grid, width, height);
-        let decoded = scan_barcodes(&image, BarcodeScanLevel::Quick)
-            .into_iter()
-            .filter(|hit| hit.format_id == "qr_code")
-            .collect::<Vec<_>>();
-        let repair = QrFinderRepair {
-            image,
-            decoded,
-            module_px,
-            mode,
-        };
-        if !repair.decoded.is_empty() {
-            return Some(repair);
-        }
-        if fallback.is_none() {
-            fallback = Some(repair);
-        }
-    }
-    fallback
-}
+pub use repair::{repair_qr_finder_patterns, repair_qr_with_progress};
 
 // ---------------------------------------------------------------------------
 // Grayscale helpers
@@ -1106,17 +1063,21 @@ fn decode_gray(g: &Gray, settings: Settings) -> Option<RawHit> {
     }
     let mut reader = MultiFormatReader::default();
     let result = reader.decode_with_hints(&mut bitmap, &hints).ok()?;
+    Some(raw_hit(&result))
+}
+
+fn raw_hit(result: &rxing::RXingResult) -> RawHit {
     let inverted = result
         .getRXingResultMetadata()
         .get(&RXingResultMetadataType::IS_INVERTED)
         .is_some_and(|value| matches!(value, RXingResultMetadataValue::IsInverted(true)));
-    Some(RawHit {
+    RawHit {
         text: result.getText().to_string(),
         raw: result.getRawBytes().to_vec(),
         format: *result.getBarcodeFormat(),
         points: result.getPoints().iter().map(|p| (p.x, p.y)).collect(),
         inverted,
-    })
+    }
 }
 
 /// Bounds of a set of points, as `(x, y, width, height)`.
@@ -1251,299 +1212,6 @@ fn blank_region(g: &mut Gray, bbox: (f32, f32, f32, f32)) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// QR finder-pattern repair
-// ---------------------------------------------------------------------------
-
-/// Otsu's threshold: pixels at or below it count as dark.
-fn otsu_threshold(g: &Gray) -> u8 {
-    let mut hist = [0u64; 256];
-    for &v in &g.data {
-        hist[v as usize] += 1;
-    }
-    let total = g.data.len() as f64;
-    let sum_all: f64 = (0..256).map(|i| i as f64 * hist[i] as f64).sum();
-    let (mut sum_dark, mut count_dark) = (0.0f64, 0.0f64);
-    let (mut best_variance, mut best_threshold) = (0.0f64, 127u8);
-    for (threshold, &count) in hist.iter().enumerate() {
-        count_dark += count as f64;
-        if count_dark == 0.0 {
-            continue;
-        }
-        let count_light = total - count_dark;
-        if count_light == 0.0 {
-            break;
-        }
-        sum_dark += threshold as f64 * count as f64;
-        let mean_dark = sum_dark / count_dark;
-        let mean_light = (sum_all - sum_dark) / count_light;
-        let variance = count_dark * count_light * (mean_dark - mean_light).powi(2);
-        if variance > best_variance {
-            best_variance = variance;
-            best_threshold = threshold as u8;
-        }
-    }
-    best_threshold
-}
-
-/// Thresholds an image into dark (`1`) and light (`0`) pixels.
-fn binarize(g: &Gray, threshold: u8) -> (u32, u32, Vec<u8>) {
-    let bits = g.data.iter().map(|&v| u8::from(v <= threshold)).collect();
-    (g.w, g.h, bits)
-}
-
-/// Bounds of the dark pixels, as `(x, y, width, height)`.
-fn dark_bbox(bits: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
-    let (mut x0, mut y0) = (w, h);
-    let (mut x1, mut y1) = (0, 0);
-    for y in 0..h {
-        let row = &bits[y as usize * w as usize..(y as usize + 1) * w as usize];
-        if let Some(first) = row.iter().position(|&b| b == 1) {
-            let last = row.iter().rposition(|&b| b == 1).unwrap_or(first);
-            x0 = x0.min(first as u32);
-            x1 = x1.max(last as u32);
-            y0 = y0.min(y);
-            y1 = y1.max(y);
-        }
-    }
-    (x1 >= x0 && y1 >= y0).then(|| (x0, y0, x1 - x0 + 1, y1 - y0 + 1))
-}
-
-fn crop_bits(bits: &[u8], stride: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w as usize * h as usize);
-    for row in y..y + h {
-        let start = row as usize * stride as usize + x as usize;
-        out.extend_from_slice(&bits[start..start + w as usize]);
-    }
-    out
-}
-
-/// Module widths, most plausible first, from the lengths of the runs of equal colour.
-///
-/// In a code, the most frequent run of one colour is a single module.
-fn module_size_candidates(content: &[u8], w: u32, h: u32) -> Vec<f32> {
-    const MAX_RUN: usize = 48;
-    let (w, h) = (w as usize, h as usize);
-    if w < 2 || h < 2 {
-        return vec![1.0];
-    }
-    let mut hist = [0u64; MAX_RUN + 1];
-    let mut count_runs = |length: usize, at: &dyn Fn(usize) -> usize| {
-        let mut run = 1;
-        for i in 1..length {
-            if content[at(i)] == content[at(i - 1)] {
-                run += 1;
-            } else {
-                if run <= MAX_RUN {
-                    hist[run] += 1;
-                }
-                run = 1;
-            }
-        }
-    };
-    for y in 0..h {
-        count_runs(w, &|x| y * w + x);
-    }
-    for x in 0..w {
-        count_runs(h, &|y| y * w + x);
-    }
-    let mode = (1..=MAX_RUN).max_by_key(|&run| hist[run]).unwrap_or(1) as f32;
-    let mut candidates = Vec::new();
-    for delta in [0.0, 0.5, -0.5, 1.0, -1.0] {
-        let size = mode + delta;
-        if size >= 1.0 && !candidates.contains(&size) {
-            candidates.push(size);
-        }
-    }
-    candidates
-}
-
-/// Whether a side of `modules` modules is that of a QR code (21, 25, … up to 177).
-fn is_qr_side(modules: f32) -> bool {
-    let rounded = modules.round();
-    (21.0..=177.0).contains(&rounded)
-        && (rounded - 17.0) % 4.0 == 0.0
-        && (modules - rounded).abs() < 0.2
-}
-
-/// One way of rebuilding a code's finder patterns.
-#[derive(Debug, Clone, Copy)]
-struct RepairCandidate {
-    /// Width of one module in the input image, in pixels.
-    module_px: f32,
-    /// Modules by which the code extends past the dark pixels on the left, top, right and bottom.
-    inset: (u32, u32, u32, u32),
-    mode: QrRepairMode,
-}
-
-/// The most a code's border can lie beyond its outermost dark module.
-const MAX_INSET_MODULES: u32 = 2;
-
-/// The reconstructions worth decoding, most plausible first.
-///
-/// The dark pixels of a code do not always reach its border, because the outer row of data
-/// modules can happen to be all light. So a code may extend up to [`MAX_INSET_MODULES`] modules
-/// past the dark pixels on each side. A QR code is square with 17 + 4 × version modules per
-/// side, which leaves few combinations.
-fn repair_candidates(content: &[u8], content_w: u32, content_h: u32) -> Vec<RepairCandidate> {
-    let mut candidates = Vec::new();
-    for module_px in module_size_candidates(content, content_w, content_h) {
-        let (span_x, span_y) = (content_w as f32 / module_px, content_h as f32 / module_px);
-        for left in 0..=MAX_INSET_MODULES {
-            for right in 0..=MAX_INSET_MODULES {
-                let side = span_x + (left + right) as f32;
-                if !is_qr_side(side) {
-                    continue;
-                }
-                for top in 0..=MAX_INSET_MODULES {
-                    for bottom in 0..=MAX_INSET_MODULES {
-                        if (span_y + (top + bottom) as f32).round() == side.round() {
-                            candidates.push(RepairCandidate {
-                                module_px,
-                                inset: (left, top, right, bottom),
-                                mode: QrRepairMode::DrawnOnCorners,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        for border_modules in [7u32, 8u32] {
-            let framed = 2.0 * border_modules as f32;
-            if is_qr_side(span_x + framed) && (span_x - span_y).abs() < 0.2 {
-                candidates.push(RepairCandidate {
-                    module_px,
-                    inset: (0, 0, 0, 0),
-                    mode: QrRepairMode::Framed { border_modules },
-                });
-            }
-        }
-    }
-    // Codes that extend least past their dark pixels are the most plausible.
-    candidates.sort_by_key(|candidate| {
-        candidate.inset.0 + candidate.inset.1 + candidate.inset.2 + candidate.inset.3
-    });
-    candidates
-}
-
-/// Builds the black-and-white image of a reconstruction: the code's modules sampled from the
-/// image, the three finder patterns drawn on it and a quiet zone around it. Returns the image as
-/// dark/light bits and its size in modules.
-///
-/// `dark` is the bounding box `(x, y, width, height)` of the image's dark pixels.
-fn rebuild_with_finders(
-    bits: &[u8],
-    bits_w: u32,
-    bits_h: u32,
-    dark: (u32, u32, u32, u32),
-    candidate: RepairCandidate,
-) -> (Vec<u8>, u32, u32) {
-    const QUIET: u32 = 4;
-    let RepairCandidate {
-        module_px,
-        inset,
-        mode,
-    } = candidate;
-    let (dx, dy, dw, dh) = dark;
-    // Where the code's top-left module starts, how many modules it has, and how far the dark
-    // pixels sit from the edge of the area the finders are drawn in.
-    let (origin_x, origin_y, cols, rows, border) = match mode {
-        QrRepairMode::DrawnOnCorners => {
-            let side = (dw as f32 / module_px).round() as u32 + inset.0 + inset.2;
-            (
-                dx as f32 - inset.0 as f32 * module_px,
-                dy as f32 - inset.1 as f32 * module_px,
-                side,
-                side,
-                0,
-            )
-        }
-        QrRepairMode::Framed { border_modules } => (
-            dx as f32,
-            dy as f32,
-            (dw as f32 / module_px).round().max(1.0) as u32,
-            (dh as f32 / module_px).round().max(1.0) as u32,
-            border_modules,
-        ),
-    };
-    let (inner_w, inner_h) = (cols + 2 * border, rows + 2 * border);
-    let (width, height) = (inner_w + 2 * QUIET, inner_h + 2 * QUIET);
-    let mut grid = vec![0u8; (width * height) as usize];
-
-    // Each module takes the colour held by most of its pixels. Modules outside the image are light.
-    for my in 0..rows {
-        for mx in 0..cols {
-            let (x0, y0) = (
-                origin_x + mx as f32 * module_px,
-                origin_y + my as f32 * module_px,
-            );
-            let (x1, y1) = (x0 + module_px, y0 + module_px);
-            let px0 = x0.floor().clamp(0.0, bits_w as f32) as u32;
-            let px1 = x1.floor().clamp(0.0, bits_w as f32) as u32;
-            let py0 = y0.floor().clamp(0.0, bits_h as f32) as u32;
-            let py1 = y1.floor().clamp(0.0, bits_h as f32) as u32;
-            let (mut dark, mut total) = (0usize, 0usize);
-            for y in py0..py1 {
-                for x in px0..px1 {
-                    dark += bits[y as usize * bits_w as usize + x as usize] as usize;
-                    total += 1;
-                }
-            }
-            let is_dark = total > 0 && dark * 2 >= total;
-            let gx = mx + border + QUIET;
-            let gy = my + border + QUIET;
-            grid[(gy * width + gx) as usize] = u8::from(is_dark);
-        }
-    }
-
-    // The separator is the light ring around each finder pattern.
-    let corners = [
-        (QUIET, QUIET),
-        (QUIET + inner_w - 7, QUIET),
-        (QUIET, QUIET + inner_h - 7),
-    ];
-    for &(fx, fy) in &corners {
-        for y in fy - 1..=fy + 7 {
-            grid[(y * width + fx - 1) as usize..(y * width + fx + 8) as usize].fill(0);
-        }
-    }
-    for &(fx, fy) in &corners {
-        for j in 0..7 {
-            for i in 0..7 {
-                let dark = i == 0
-                    || i == 6
-                    || j == 0
-                    || j == 6
-                    || ((2..=4).contains(&i) && (2..=4).contains(&j));
-                grid[(fy + j) as usize * width as usize + (fx + i) as usize] = u8::from(dark);
-            }
-        }
-    }
-    (grid, width, height)
-}
-
-/// Renders dark/light bits as a black-and-white image with [`REPAIR_MODULE_PX`] pixels per bit.
-fn render_bits_as_rgba(bits: &[u8], width: u32, height: u32) -> RgbaImageBuffer {
-    let (out_w, out_h) = (width * REPAIR_MODULE_PX, height * REPAIR_MODULE_PX);
-    let mut pixels = Vec::with_capacity(out_w as usize * out_h as usize * 4);
-    for y in 0..out_h {
-        let row = (y / REPAIR_MODULE_PX) as usize * width as usize;
-        for x in 0..out_w {
-            let shade = if bits[row + (x / REPAIR_MODULE_PX) as usize] == 1 {
-                0
-            } else {
-                255
-            };
-            pixels.extend_from_slice(&[shade, shade, shade, 255]);
-        }
-    }
-    RgbaImageBuffer {
-        width: out_w,
-        height: out_h,
-        pixels,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1630,25 +1298,19 @@ mod tests {
     }
 
     #[test]
-    fn repair_is_bounded_and_tolerates_outside_cells() {
+    fn repair_rejects_uniform_and_malformed_images() {
         let mut image = RgbaImageBuffer::new_transparent(1024, 1024);
         image.pixels.fill(0);
         for p in image.pixels.chunks_exact_mut(4) {
             p[3] = 255;
         }
         assert!(repair_qr_finder_patterns(&image).is_none());
-        let (_, w, h) = rebuild_with_finders(
-            &[0; 400],
-            20,
-            20,
-            (0, 0, 20, 20),
-            RepairCandidate {
-                module_px: 1.,
-                inset: (0, 0, 1, 1),
-                mode: QrRepairMode::DrawnOnCorners,
-            },
-        );
-        assert_eq!((w, h), (29, 29));
+        assert!(repair_qr_finder_patterns(&RgbaImageBuffer {
+            width: u32::MAX,
+            height: 1024,
+            pixels: vec![],
+        })
+        .is_none());
     }
 
     #[test]
@@ -1814,6 +1476,10 @@ mod tests {
         };
         let hits = scan_barcodes(&img, BarcodeScanLevel::Deep);
         let texts: Vec<&str> = hits.iter().map(|hit| hit.text.as_str()).collect();
+        assert_eq!(
+            repair_qr_with_progress(&img, |_, _| true).unwrap_err(),
+            "Multiple QR codes"
+        );
         assert!(
             texts.contains(&"first code") && texts.contains(&"second code"),
             "{texts:?}"
@@ -1918,8 +1584,223 @@ mod tests {
         let repair = repair_qr_finder_patterns(&img).expect("repair");
         assert_eq!(repair.mode, QrRepairMode::DrawnOnCorners);
         assert_eq!(repair.module_px, scale as f32);
+        assert_eq!(repair.changed_modules.len(), 99);
+        assert!(repair.image == render_modules(&modules, 8, 4, BLACK, WHITE));
         assert_eq!(repair.decoded.len(), 1, "{:#?}", repair.decoded);
         assert_eq!(repair.decoded[0].text, "flag{no_finders}");
+    }
+
+    #[test]
+    fn repair_restores_data_and_reports_only_changed_cells() {
+        let original = qr_modules("LovelyPic");
+        let mut torn = original.clone();
+        for row in &mut torn[10..12] {
+            for value in &mut row[10..12] {
+                *value = !*value;
+            }
+        }
+        let source = render_modules(&torn, 5, 4, BLACK, WHITE);
+        let result = repair_qr_finder_patterns(&source).unwrap();
+        assert_eq!(result.decoded[0].text, "LovelyPic");
+        assert_eq!(
+            result.changed_modules,
+            [(10, 10), (11, 10), (10, 11), (11, 11)]
+        );
+        let marked = result.marked_preview();
+        assert!(marked != result.image);
+        assert_eq!(marked.get_pixel(0, 0), Some([255; 4]));
+        assert_ne!(marked.get_pixel(112, 112), result.image.get_pixel(112, 112));
+        assert!(result.image == render_modules(&original, 8, 4, BLACK, WHITE));
+        assert!(source == render_modules(&torn, 5, 4, BLACK, WHITE));
+        let again = repair_qr_finder_patterns(&result.image).unwrap();
+        assert!(again.changed_modules.is_empty());
+        assert!(again.image == result.image);
+    }
+
+    #[test]
+    fn repair_recovers_both_lost_format_strips_and_a_missing_finder() {
+        let original = qr_modules("format recovery");
+        let mut torn = original.clone();
+        let n = torn.len();
+        for (y, row) in torn.iter_mut().enumerate() {
+            for (x, v) in row.iter_mut().enumerate() {
+                if (x <= 8 && y <= 8) || (y == 8 && x >= n - 8) || (x == 8 && y >= n - 7) {
+                    *v = false;
+                }
+            }
+        }
+        let result = repair_qr_finder_patterns(&render_modules(&torn, 6, 0, BLACK, WHITE)).unwrap();
+        assert_eq!(result.decoded[0].text, "format recovery");
+        assert!(result.image == render_modules(&original, 8, 4, BLACK, WHITE));
+    }
+
+    #[test]
+    fn repair_handles_rotated_inverted_and_mirrored_codes() {
+        let original = qr_modules("rotation");
+        let n = original.len();
+        let mut torn = original.clone();
+        for row in &mut torn[..7] {
+            row[..7].fill(false);
+        }
+        for mirror in [true, false] {
+            let mut rotated = torn.clone();
+            for (y, row) in torn.iter().enumerate() {
+                for (x, value) in row.iter().enumerate() {
+                    rotated[x][if mirror { y } else { n - 1 - y }] = *value;
+                }
+            }
+            let image = render_modules(&rotated, 4, 4, WHITE, BLACK);
+            let repair = repair_qr_finder_patterns(&image).unwrap();
+            assert_eq!(repair.decoded[0].text, "rotation");
+            assert_eq!(repair.changed_modules.len(), 33);
+            assert!(repair.image == render_modules(&original, 8, 4, BLACK, WHITE));
+        }
+    }
+
+    #[test]
+    fn repair_preserves_binary_data_and_version_information() {
+        use crate::qr::{scan_qr, QrMode};
+        use qrcode::{Color, EcLevel, QrCode, Version};
+        let data = [0x80, 0xff, 0, 1, 0x7f, 0x42, 0, 0xca, 0xfe];
+        let qr = QrCode::with_version(data, Version::Normal(7), EcLevel::H).unwrap();
+        let original: Vec<Vec<_>> = qr
+            .to_colors()
+            .chunks(qr.width())
+            .map(|row| row.iter().map(|&v| v == Color::Dark).collect())
+            .collect();
+        let mut torn = original.clone();
+        let n = torn.len();
+        for row in &mut torn[..6] {
+            row[n - 11..n - 8].fill(false);
+        }
+        for row in &mut torn[n - 11..n - 8] {
+            row[..6].fill(false);
+        }
+        for row in &mut torn[12..17] {
+            row[15..20].fill(true);
+        }
+        let result = repair_qr_finder_patterns(&render_modules(&torn, 4, 4, BLACK, WHITE)).unwrap();
+        assert_eq!(result.version, 7);
+        assert_eq!(result.decoded.len(), 1);
+        assert!(result.image == render_modules(&original, 8, 4, BLACK, WHITE));
+        let hits = scan_qr(&result.image, QrMode::Quick, |_, _, _| true).unwrap();
+        assert_eq!(hits[0].bytes, data);
+    }
+
+    #[test]
+    fn repair_only_previews_if_data_is_lost_and_can_be_cancelled() {
+        let mut torn = qr_modules("irrecoverable");
+        for row in &mut torn[9..] {
+            row[9..].fill(false);
+        }
+        let img = render_modules(&torn, 5, 4, BLACK, WHITE);
+        assert_eq!(
+            repair_qr_with_progress(&img, |done, _| done < 1).unwrap_err(),
+            "Cancelled"
+        );
+        let result = repair_qr_finder_patterns(&img).expect("locator grid");
+        assert!(result.decoded.is_empty());
+        assert!(result.image == render_modules(&torn, 8, 4, BLACK, WHITE));
+    }
+
+    #[test]
+    fn repair_handles_three_torn_corners_including_format_bits() {
+        let original = qr_modules("torn");
+        let n = original.len();
+        let mut torn = original.clone();
+        for (y, row) in torn.iter_mut().enumerate() {
+            for (x, value) in row.iter_mut().enumerate() {
+                if (x < 9 && (y < 9 || y >= n - 9)) || (x >= n - 9 && y < 9) {
+                    *value = false;
+                }
+            }
+        }
+        let source = render_modules(&torn, 5, 4, BLACK, WHITE);
+        let mut progress = Vec::new();
+        let result = repair_qr_with_progress(&source, |done, total| {
+            progress.push((done, total));
+            true
+        })
+        .unwrap()
+        .unwrap();
+        let total = progress[0].1;
+        assert_eq!(progress[0].0, 0);
+        assert_eq!(progress.last(), Some(&(total, total)));
+        assert!(progress
+            .windows(2)
+            .all(|pair| pair[0].0 < pair[1].0 && pair[1].1 == total));
+        assert_eq!(result.decoded[0].text, "torn");
+        assert!(result.image == render_modules(&original, 8, 4, BLACK, WHITE));
+    }
+
+    #[test]
+    fn repair_ignores_isolated_specks_in_the_quiet_zone() {
+        let original = qr_modules("faded ink");
+        let mut torn = original.clone();
+        for row in &mut torn[..7] {
+            row[..7].fill(false);
+        }
+        let mut source = render_modules(&torn, 6, 4, BLACK, WHITE);
+        for (x, y) in [(3, 2), (source.width - 4, 15), (80, source.height - 1)] {
+            source.set_pixel(x, y, [0, 0, 0, 255]);
+        }
+        let result = repair_qr_finder_patterns(&source).unwrap();
+        assert_eq!(result.decoded[0].text, "faded ink");
+        assert!(result.image == render_modules(&original, 8, 4, BLACK, WHITE));
+    }
+
+    #[test]
+    fn repair_preserves_sparse_edges_of_large_grids() {
+        use qrcode::{Color, EcLevel, QrCode, Version};
+        let qr = QrCode::with_version("V40H", Version::Normal(40), EcLevel::H).unwrap();
+        let n = qr.width();
+        let mut torn: Vec<Vec<_>> = qr
+            .to_colors()
+            .chunks(n)
+            .map(|row| row.iter().map(|&v| v == Color::Dark).collect())
+            .collect();
+        for row in &mut torn[..7] {
+            row[..7].fill(false);
+            row[n - 7..].fill(false);
+        }
+        for row in &mut torn[n - 7..] {
+            row[..7].fill(false);
+        }
+        // One dark module remains in the first column. It must be sampled
+        // rather than reconstructed and counted as a change.
+        assert_eq!(torn.iter().filter(|row| row[0]).count(), 1);
+        let source = render_modules(&torn, 5, 4, BLACK, WHITE);
+        let result = repair_qr_finder_patterns(&source).unwrap();
+        assert_eq!(result.decoded[0].text, "V40H");
+        assert_eq!(result.changed_modules.len(), 99);
+    }
+
+    #[test]
+    fn repair_preserves_the_inner_grid_preview_when_all_edges_are_cropped() {
+        let original = qr_modules("frame");
+        let n = original.len();
+        let inner: Vec<_> = original[7..n - 7]
+            .iter()
+            .map(|row| row[7..n - 7].to_vec())
+            .collect();
+        let img = render_modules(&inner, 5, 2, BLACK, WHITE);
+        let result = repair_qr_finder_patterns(&img).unwrap();
+        assert_eq!(result.mode, QrRepairMode::Framed { border_modules: 7 });
+        assert!(result.decoded.is_empty());
+        assert_eq!(result.image.width, 29 * 8);
+    }
+
+    #[test]
+    fn repair_does_not_frame_random_pixels() {
+        let mut rng = Rng(0x6475_6374);
+        for side in [33, 77, 288] {
+            let mut image = RgbaImageBuffer::new_transparent(side, side);
+            for pixel in image.pixels.chunks_exact_mut(4) {
+                let value = rng.byte();
+                pixel.copy_from_slice(&[value, value, value, 255]);
+            }
+            assert!(repair_qr_finder_patterns(&image).is_none());
+        }
     }
 
     #[test]

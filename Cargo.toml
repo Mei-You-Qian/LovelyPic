@@ -8,8 +8,13 @@ members = [
 
 [workspace.package]
 edition = "2021"
-version = "0.0.7"
+version = "0.0.8"
 authors = ["Tokeii0"]
 license = "MIT"
 repository = "https://github.com/Tokeii0/LovelyPic"
 homepage = "https://github.com/Tokeii0/LovelyPic"
+
+# An optimized, driver-capable build for comparing GPUI backends locally.
+[profile.ui-perf]
+inherits = "release"
+debug-assertions = true

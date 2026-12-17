@@ -1,5 +1,6 @@
 //! Local batch review. The active document and detection settings stay untouched.
 use super::*;
+use crate::components::compact_button;
 use crate::onnx_ai::{self, AiModelPreset};
 use crate::views::expert_mode::onnx_preset_chip_labels;
 use gpui::Task;
@@ -27,12 +28,63 @@ impl BatchPanel {
     }
 }
 
-const PAGE: usize = 6;
+#[derive(Default, Copy, Clone, PartialEq)]
+enum Order {
+    #[default]
+    Input,
+    Name,
+    Score,
+}
+
+impl BatchPanel {
+    // Keep stable result indices: the graph and JSON export always use input order.
+    fn visible_indices(&self) -> Vec<usize> {
+        if self.graph {
+            return (0..self.data.links.len()).collect();
+        }
+        let rows = &self.data.rows;
+        let mut ids: Vec<_> = (0..rows.len())
+            .filter(|&i| {
+                !self.flagged_only
+                    || rows[i].result.as_ref().map_or(true, |f| {
+                        f.generation_marker
+                            || f.model_error.is_some()
+                            || f.prediction
+                                .as_ref()
+                                .is_some_and(|p| p.ai_probability >= 0.5)
+                    })
+            })
+            .collect();
+        match self.order {
+            Order::Input => {}
+            Order::Name => ids.sort_by_cached_key(|&i| rows[i].name.to_lowercase()),
+            Order::Score => {
+                let score = |i: usize| {
+                    rows[i]
+                        .result
+                        .as_ref()
+                        .ok()
+                        .and_then(|f| f.prediction.as_ref())
+                        .map_or(-1., |p| p.ai_probability)
+                };
+                ids.sort_by(|&i, &j| score(j).total_cmp(&score(i)));
+            }
+        }
+        ids
+    }
+
+    fn reset_scroll(&mut self) {
+        self.scroll
+            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct BatchPanel {
     data: Results,
-    page: usize,
+    scroll: gpui::UniformListScrollHandle,
+    order: Order,
+    flagged_only: bool,
     graph: bool,
     job: Option<Task<()>>,
     activity: Activity,
@@ -208,7 +260,9 @@ impl AuthenticityModalView {
                                     tta: options.tta,
                                     ..Default::default()
                                 };
-                                view.batch.page = 0;
+                                view.batch.order = Order::Input;
+                                view.batch.flagged_only = false;
+                                view.batch.reset_scroll();
                                 view.batch.graph = false;
                             }
                             Update::Row(record) => view.batch.data.add(*record),
@@ -477,17 +531,52 @@ impl AuthenticityModalView {
                         if this.batch.graph != graph {
                             this.clear_batch_textures();
                             this.batch.graph = graph;
-                            this.batch.page = 0;
+                            this.batch.reset_scroll();
                             cx.notify();
                         }
                     },
                 )),
             );
         }
-        let count = if b.graph { data.links.len() } else { n };
-        let pages = count.div_ceil(PAGE).max(1);
-        let pager = Self::batch_pager(b.page, pages, theme, cx);
-
+        let indices = b.visible_indices();
+        let count = indices.len();
+        let mut tools = div().flex().items_center().gap(px(4.));
+        if !b.graph {
+            let next = match b.order {
+                Order::Input => Order::Name,
+                Order::Name => Order::Score,
+                Order::Score => Order::Input,
+            };
+            let sort_label = match b.order {
+                Order::Input => tr(lang, "原始顺序", "Input order"),
+                Order::Name => tr(lang, "文件名 ↑", "Name ↑"),
+                Order::Score => tr(lang, "模型分数 ↓", "Score ↓"),
+            };
+            tools = tools
+                .child(
+                    compact_button("batch-sort", sort_label, ButtonVariant::Ghost, false, theme)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.batch.order = next;
+                            this.batch.reset_scroll();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    compact_button(
+                        "batch-review",
+                        tr(lang, "标记 / 高分 / 错误", "Markers / ≥50% / errors"),
+                        ButtonVariant::SoftAccent,
+                        b.flagged_only,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.batch.flagged_only = !this.batch.flagged_only;
+                        this.batch.reset_scroll();
+                        cx.notify();
+                    })),
+                )
+                .child(format!("{count}/{n}"));
+        }
         let partial = b.activity != Activity::Scanning && n < data.total;
         root = root
             .child(
@@ -512,7 +601,7 @@ impl AuthenticityModalView {
                                 ))
                             }),
                     )
-                    .child(pager),
+                    .child(tools),
             )
             .child(
                 div()
@@ -552,77 +641,72 @@ impl AuthenticityModalView {
                 );
             }
         }
-        for index in b.page * PAGE..count.min((b.page + 1) * PAGE) {
-            let mut node = |i: usize| {
-                let record = &data.rows[i];
-                let preview = record.result.as_ref().ok().map(|finding| {
-                    b.textures
-                        .entry(i)
-                        .or_insert_with(|| rgba_to_render_image(&finding.preview))
-                        .clone()
-                });
-                file_node(record, preview, i, b.graph, theme)
-            };
-            let row = div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .p(px(8.))
-                .rounded(px(9.))
-                .bg(theme.subcard_bg)
-                .border_1()
-                .border_color(theme.border_subtle);
-            root = root.child(if b.graph {
-                let link = &data.links[index];
-                row.child(node(link.left))
-                    .child(edge(link, lang, theme))
-                    .child(node(link.right))
-            } else {
-                row.child(node(index)).child(screening(
-                    &data.rows[index],
-                    data.requested_model,
-                    lang,
-                    theme,
-                ))
-            });
+        if count == 0 {
+            self.clear_batch_textures();
+            return root;
         }
-        root
-    }
-
-    fn batch_pager(page: usize, pages: usize, theme: &ThemeColors, cx: &mut Context<Self>) -> Div {
-        let mut result = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_color(theme.text_secondary);
-        if pages > 1 {
-            for (id, icon, go) in [
-                ("batch-prev", IconName::ChevronLeft, page.checked_sub(1)),
-                (
-                    "batch-next",
-                    IconName::ChevronRight,
-                    (page + 1 < pages).then_some(page + 1),
-                ),
-            ] {
-                let control =
-                    icon_only_button(id, icon, 15., ButtonVariant::Secondary, false, theme);
-                result = result.child(if let Some(target) = go {
-                    control.on_click(cx.listener(move |this, _, _, cx| {
-                        this.clear_batch_textures();
-                        this.batch.page = target;
-                        cx.notify();
-                    }))
-                } else {
-                    control.opacity(0.3)
-                });
-                if icon == IconName::ChevronLeft {
-                    result = result.child(format!("{} / {}", page + 1, pages));
+        let graph = b.graph;
+        let theme = *theme;
+        let list = gpui::uniform_list(
+            "batch-rows",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, window, _| {
+                let b = &mut this.batch;
+                let data = &b.data;
+                let theme = &theme;
+                // UniformList may also request one sizing row. Bound the thumbnail
+                // cache without evicting the entire viewport on that measurement.
+                if b.textures.len() > 48 {
+                    for (_, image) in b.textures.drain() {
+                        let _ = window.drop_image(image);
+                    }
                 }
-            }
-        }
-        result
+                range
+                    .map(|pos| {
+                        let index = indices[pos];
+                        let mut node = |i: usize| {
+                            let record = &data.rows[i];
+                            let preview = record.result.as_ref().ok().map(|finding| {
+                                b.textures
+                                    .entry(i)
+                                    .or_insert_with(|| rgba_to_render_image(&finding.preview))
+                                    .clone()
+                            });
+                            file_node(record, preview, i, graph, theme)
+                        };
+                        let row = div()
+                            .h(px(78.))
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .p(px(8.))
+                            .rounded(px(9.))
+                            .bg(theme.subcard_bg)
+                            .border_1()
+                            .border_color(theme.border_subtle);
+                        if graph {
+                            let link = &data.links[index];
+                            row.child(node(link.left))
+                                .child(edge(link, lang, theme))
+                                .child(node(link.right))
+                        } else {
+                            row.child(node(index)).child(screening(
+                                &data.rows[index],
+                                data.requested_model,
+                                lang,
+                                theme,
+                            ))
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&b.scroll)
+        .w_full()
+        .h(px((count.min(6) * 78) as f32));
+        root.child(list)
     }
 }
 
@@ -827,4 +911,28 @@ fn screening(row: &Record, preset: Option<AiModelPreset>, lang: Lang, theme: &Th
         ));
     }
     signals
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn sorting_and_filtering_leave_export_indices_intact() {
+        let mut panel = BatchPanel::default();
+        for name in ["b.png", "a.png", "c.png"] {
+            panel.data.rows.push(Record {
+                name: name.into(),
+                result: Err("test".into()),
+            });
+        }
+        panel.order = Order::Name;
+        panel.flagged_only = true;
+        assert_eq!(panel.visible_indices(), [1, 0, 2]);
+        panel.order = Order::Score;
+        assert_eq!(panel.visible_indices(), [0, 1, 2]);
+        assert_eq!(panel.data.rows[0].name, "b.png");
+        panel.graph = true;
+        assert!(panel.visible_indices().is_empty());
+    }
 }

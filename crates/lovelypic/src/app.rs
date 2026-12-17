@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gpui::base::{h_resizable, resizable_panel};
 use gpui::prelude::*;
+use gpui::TestSupportExt as _;
 use gpui::{
     Animation, AnimationExt as _, AnyView, App, Context, DragMoveEvent, ElementId, Entity,
     ExternalPaths, FocusHandle, Hsla, KeyDownEvent, Render, RenderImage, ScrollHandle,
@@ -65,6 +67,8 @@ pub struct StartupOptions {
     pub compare_mode: Option<CompareMode>,
     pub overlay_mode: Option<CanvasOverlayMode>,
     pub auto_repair: bool,
+    pub data_dir: Option<PathBuf>,
+    pub workstation_session: Option<String>,
 }
 
 /// Lightweight cached health & privacy indicators for an open PNG tab.
@@ -91,6 +95,7 @@ impl Render for StudioTooltip {
             offset: gpui::point(px(0.0), px(4.0)),
             blur_radius: px(12.0),
             spread_radius: px(-2.0),
+            inset: false,
         }];
         div()
             .flex()
@@ -156,6 +161,7 @@ pub(crate) fn build_studio_tooltip(
 pub struct LovelyPicApp {
     pub store: Entity<AppStore>,
     pub canvas: Entity<CanvasView>,
+    pub(crate) workspace: Option<crate::views::workspace::Workspace>,
     pub easy_mode: Entity<EasyModeView>,
     pub expert_inspector: Entity<ExpertInspectorView>,
     pub chunk_editor_modal: Entity<ChunkEditorModalView>,
@@ -169,6 +175,8 @@ pub struct LovelyPicApp {
     pub tab_scroll_handle: ScrollHandle,
     pub welcome_scroll_handle: ScrollHandle,
     pub settings_scroll_handle: ScrollHandle,
+    #[allow(dead_code)]
+    pub workstation_session: Option<String>,
     tab_health_cache: HashMap<u64, (u64, TabHealthStatus)>,
     _theme_task: Option<Task<()>>,
     _toast_task: Option<Task<()>>,
@@ -204,6 +212,7 @@ impl LovelyPicApp {
             }
             if let Some(mode) = options.mode {
                 s.set_workspace_mode(mode);
+                if mode == WorkspaceMode::Easy { s.prefs.dock.enabled = false; }
             }
 
             let lang = s.prefs.lang;
@@ -362,6 +371,7 @@ impl LovelyPicApp {
             s.mode_transition_seq = 0;
         });
 
+        Self::sync_component_theme(&store, window, cx);
         let canvas = cx.new(|cx| CanvasView::new(store.clone(), window, cx));
         let easy_mode = cx.new(|cx| EasyModeView::new(store.clone(), window, cx));
         let expert_inspector = cx.new(|cx| ExpertInspectorView::new(store.clone(), window, cx));
@@ -371,7 +381,7 @@ impl LovelyPicApp {
         let authenticity_modal = cx.new(|cx| AuthenticityModalView::new(store.clone(), window, cx));
 
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle);
+        window.focus(&focus_handle, cx);
 
         let logo_img = load_embedded_logo_image();
         let sample_thumbs = build_sample_thumbnails();
@@ -382,6 +392,14 @@ impl LovelyPicApp {
             cx.notify();
         })
         .detach();
+
+        #[cfg(feature = "workstation")]
+        if let Some(hub) = lovely_ws_gpui::WorkstationGlobal::try_hub(cx) {
+            cx.subscribe_in(&hub, window, |this, _hub, event, window, cx| {
+                crate::workstation::handle_event(this, event, window, cx);
+            })
+            .detach();
+        }
 
         let (
             initial_lang,
@@ -417,6 +435,7 @@ impl LovelyPicApp {
         let mut app = Self {
             store: store.clone(),
             canvas,
+            workspace: None,
             easy_mode,
             expert_inspector,
             chunk_editor_modal,
@@ -430,6 +449,7 @@ impl LovelyPicApp {
             tab_scroll_handle: ScrollHandle::new(),
             welcome_scroll_handle: ScrollHandle::new(),
             settings_scroll_handle: ScrollHandle::new(),
+            workstation_session: options.workstation_session,
             tab_health_cache: HashMap::new(),
             _theme_task: None,
             _toast_task: None,
@@ -542,7 +562,8 @@ impl LovelyPicApp {
         });
     }
 
-    fn start_theme_animation(&mut self, cx: &mut Context<Self>) {
+    fn start_theme_animation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::sync_component_theme(&self.store, window, cx);
         self._theme_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -565,20 +586,33 @@ impl LovelyPicApp {
     }
 
     /// Toggles Light ↔ Dark theme with a smooth ~150ms interpolated crossfade loop.
+    fn sync_component_theme(store: &Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = &store.read(cx).prefs;
+        gpui::component::set_locale(match prefs.lang {
+            Lang::Zh => "zh-CN",
+            Lang::En => "en",
+        });
+        let mode = match prefs.theme_mode {
+            ThemeMode::Dark => gpui::component::ThemeMode::Dark,
+            ThemeMode::Light => gpui::component::ThemeMode::Light,
+        };
+        gpui::component::Theme::change(mode, Some(window), cx);
+    }
+
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.store.update(cx, |s, cx| {
             s.prefs.toggle_theme(false);
             s.theme_animating = true;
             s.persist_prefs();
             cx.notify();
         });
-        self.start_theme_animation(cx);
+        self.start_theme_animation(window, cx);
     }
 
     /// Switches to an explicit Light or Dark theme with smooth crossfade and persistence.
     pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let changed = self.store.update(cx, |s, cx| {
             if s.prefs.theme_mode == mode {
                 return false;
@@ -590,23 +624,24 @@ impl LovelyPicApp {
             true
         });
         if changed {
-            self.start_theme_animation(cx);
+            self.start_theme_animation(window, cx);
         }
     }
 
     pub fn toggle_lang(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let next_lang = self.store.update(cx, |s, cx| {
             s.prefs.toggle_lang();
             s.persist_prefs();
             cx.notify();
             s.prefs.lang
         });
+        Self::sync_component_theme(&self.store, window, cx);
         window.set_window_title(localized_window_title(next_lang));
     }
 
     pub fn set_lang(&mut self, lang: Lang, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let changed = self.store.update(cx, |s, cx| {
             if s.prefs.lang == lang {
                 return false;
@@ -617,6 +652,7 @@ impl LovelyPicApp {
             true
         });
         if changed {
+            Self::sync_component_theme(&self.store, window, cx);
             window.set_window_title(localized_window_title(lang));
         }
     }
@@ -648,7 +684,7 @@ impl LovelyPicApp {
     }
 
     pub fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.store.update(cx, |s, cx| {
             let next = !s.prefs.settings_open;
             s.prefs.settings_open = next;
@@ -663,7 +699,7 @@ impl LovelyPicApp {
     }
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.store.update(cx, |s, cx| {
             if s.prefs.settings_open {
                 s.prefs.settings_open = false;
@@ -933,21 +969,38 @@ impl LovelyPicApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.store.update(cx, |s, cx| {
             if s.tabs.is_empty() {
                 s.prefs.active_rail_tab = tab;
                 s.prefs.drawer_open = true;
                 s.show_welcome_overlay = true;
+            } else if s.prefs.dock.enabled {
+                s.open_rail_tab(tab);
             } else {
                 s.select_rail_tab(tab);
             }
             cx.notify();
         });
+        if self.store.read(cx).prefs.dock.enabled {
+            if let Some(workspace) = &self.workspace {
+                workspace.reveal(tab, window, cx);
+            }
+        }
+    }
+
+    pub fn toggle_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.store.update(cx, |store, cx| {
+            store.prefs.dock.enabled = !store.prefs.dock.enabled;
+            store.prefs.drawer_open = true;
+            store.persist_prefs();
+            cx.notify();
+        });
     }
 
     pub fn toggle_welcome_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.store.update(cx, |s, cx| {
             if s.tabs.is_empty() {
                 s.show_welcome_overlay = true;
@@ -968,7 +1021,7 @@ impl LovelyPicApp {
     }
 
     pub fn select_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.store.update(cx, |s, cx| {
             s.select_tab(idx);
             cx.notify();
@@ -976,7 +1029,7 @@ impl LovelyPicApp {
     }
 
     pub fn close_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.store.update(cx, |s, cx| {
             s.close_tab(idx, window);
             cx.notify();
@@ -1419,6 +1472,31 @@ impl LovelyPicApp {
                 PendingAppAction::DownloadRecommendedEnsembleBundle => {
                     self.start_recommended_ensemble_bundle_download(cx);
                 }
+                #[cfg(feature = "workstation")]
+                PendingAppAction::PushDeepSearchFindingToWorkstation { finding_id } => {
+                    crate::workstation::push_deep_search_finding(self, finding_id, cx);
+                }
+                #[cfg(feature = "workstation")]
+                PendingAppAction::PushFlagToWorkstation {
+                    flag,
+                    note,
+                    chunk_index,
+                } => {
+                    crate::workstation::push_flag(self, flag, note, chunk_index, cx);
+                }
+                #[cfg(feature = "workstation")]
+                PendingAppAction::PushQrToWorkstation {
+                    text,
+                    hex,
+                    method,
+                    decoder,
+                } => {
+                    crate::workstation::push_qr_result(self, text, hex, method, decoder, cx);
+                }
+                #[cfg(feature = "workstation")]
+                PendingAppAction::PushAuthenticityToWorkstation => {
+                    crate::workstation::push_authenticity_report(self, cx);
+                }
             }
         }
     }
@@ -1753,7 +1831,7 @@ impl LovelyPicApp {
                 })
                 .await;
 
-            let _ = store.update(cx, |s, cx| {
+            store.update(cx, |s, cx| {
                 let current_key = s.prefs.ai_neural_config_key();
                 // An ensemble may have finished while automatic single-model
                 // inference was still running. Its result takes precedence.
@@ -2196,7 +2274,7 @@ impl LovelyPicApp {
                         .unwrap_or_else(|| {
                             Err("Multi-model ensemble inference ended without a result.".to_string())
                         });
-                    let _ = store.update(cx, |s, cx| {
+                    store.update(cx, |s, cx| {
                         let ui_lang = s.prefs.lang;
                         let still_matches = s
                             .tabs
@@ -2269,7 +2347,7 @@ impl LovelyPicApp {
                     }
                     true
                 });
-                if !matches!(keep_going, Ok(true)) {
+                if !keep_going {
                     break;
                 }
             }
@@ -2434,7 +2512,12 @@ impl LovelyPicApp {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
 
-        if mods.secondary() && !mods.alt {
+        if self.chunk_editor_modal.read(cx).editing_text(window, cx)
+            && (key == "space" || (mods.secondary(cx) && matches!(key, "z" | "y" | "f")))
+        {
+            return;
+        }
+        if mods.secondary(cx) && !mods.alt {
             match key {
                 "z" if mods.shift => {
                     self.redo(cx);
@@ -2471,6 +2554,48 @@ impl LovelyPicApp {
                     cx.stop_propagation();
                     return;
                 }
+                "f" if mods.shift && !is_any_text_input_focused(window) => {
+                    let text = gpui::base::TextSelection::selected_text(window, cx);
+                    if !text.is_empty() {
+                        self.store.update(cx, |s, cx| {
+                            let needle = text.as_bytes();
+                            let finder = memchr::memmem::Finder::new(needle);
+                            let hit = s.active_tab().and_then(|tab| {
+                                tab.doc.chunks.iter().enumerate().find_map(|(idx, chunk)| {
+                                    finder.find(&chunk.data).map(|pos| (idx, pos))
+                                })
+                            });
+                            if let Some((idx, pos)) = hit {
+                                s.open_chunk_hex_at(idx, pos);
+                                if let Some(modal) = s.prefs.chunk_editor_modal.as_mut() {
+                                    // Use literal bytes even if the selection looks like HEX.
+                                    modal.hex_search_query = needle.iter()
+                                        .map(|b| format!("0x{b:02X}")).collect::<Vec<_>>().join(" ");
+                                }
+                            } else {
+                                s.prefs.show_toast(ToastLevel::Info, tr(s.prefs.lang,
+                                    "原始块中未找到选中文本，内容可能经过压缩或编码",
+                                    "Selection not found in raw chunks. It may be compressed or encoded."));
+                            }
+                            cx.notify();
+                        });
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                #[cfg(feature = "workstation")]
+                "p" if mods.shift
+                    && !ev.is_held
+                    && !is_any_text_input_focused(window)
+                    && crate::workstation::is_connected(cx) =>
+                {
+                    let text = gpui::base::TextSelection::selected_text(window, cx);
+                    if let Some(flag) = crate::workstation::extract_flag_candidate(&text) {
+                        crate::workstation::push_flag(self, flag, None, None, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 "c" if mods.shift && !is_any_text_input_focused(window) => {
                     let changed = self.store.update(cx, |s, cx| {
                         if s.prefs.similarity_modal_open {
@@ -2486,7 +2611,7 @@ impl LovelyPicApp {
                         }
                     });
                     if changed {
-                        window.focus(&self.focus_handle);
+                        window.focus(&self.focus_handle, cx);
                         cx.stop_propagation();
                         return;
                     }
@@ -2590,7 +2715,7 @@ impl LovelyPicApp {
                         }
                     });
                     if modal_closed {
-                        window.focus(&self.focus_handle);
+                        window.focus(&self.focus_handle, cx);
                         cx.stop_propagation();
                         return;
                     }
@@ -2739,6 +2864,9 @@ impl LovelyPicApp {
 
                 let btn = div()
                     .id(("rail-tab-btn", idx))
+                    .role(gpui::Role::Tab)
+                    .aria_label(tip_text.clone())
+                    .aria_selected(is_active)
                     .group(group_name.clone())
                     .relative()
                     .flex()
@@ -2792,7 +2920,7 @@ impl LovelyPicApp {
                                 .bg(theme.accent),
                         )
                     })
-                    .child(btn);
+                    .child(btn.test_support());
 
                 section = section.child(row);
             }
@@ -3105,7 +3233,11 @@ impl Render for LovelyPicApp {
             self.last_show_welcome = show_welcome;
             self.last_rail_tab = active_rail_tab;
             self.last_drawer_open = drawer_open;
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
+        }
+        if self.last_chunk_editor_open && !chunk_editor_open {
+            self.chunk_editor_modal
+                .update(cx, |modal, _| modal.reset_session());
         }
         self.last_chunk_editor_open = chunk_editor_open;
         self.last_scanline_modal_open = scanline_modal_open;
@@ -3120,11 +3252,13 @@ impl Render for LovelyPicApp {
         let viewport = window.viewport_size();
         let viewport_w = f32::from(viewport.width);
         let viewport_h = f32::from(viewport.height);
-        let drawer_w = if viewport_w > 0.0 && viewport_w < 1220.0 {
-            296.0
-        } else {
-            316.0
-        };
+        let drawer_w = self
+            .store
+            .read(cx)
+            .prefs
+            .drawer_width
+            .map(f32::from)
+            .unwrap_or(if viewport_w < 1220.0 { 296.0 } else { 316.0 });
 
         let topbar = render_topbar(self, window, cx);
         let icon_rail = self.render_icon_rail(
@@ -3143,7 +3277,18 @@ impl Render for LovelyPicApp {
             cx,
         );
 
-        let show_drawer = !welcome_visible && has_tabs && drawer_open;
+        let docked = self.store.read(cx).prefs.dock.enabled && !welcome_visible;
+        if docked && self.workspace.is_none() {
+            self.workspace = Some(crate::views::workspace::Workspace::new(
+                self.store.clone(),
+                self.canvas.clone(),
+                self.easy_mode.clone(),
+                self.expert_inspector.clone(),
+                window,
+                cx,
+            ));
+        }
+        let show_drawer = !docked && !welcome_visible && has_tabs && drawer_open;
         let drawer_el = if show_drawer {
             let inner = match active_rail_tab {
                 ToolRailTab::Blocks
@@ -3156,14 +3301,15 @@ impl Render for LovelyPicApp {
             };
 
             let drawer_box = div()
-                .w(px(drawer_w))
-                .h_full()
+                .id("workspace-drawer")
+                .size_full()
                 .bg(theme.card_bg)
                 .border_r_1()
                 .border_color(theme.border)
                 .flex_shrink_0()
                 .overflow_hidden()
-                .child(inner);
+                .child(inner)
+                .test_support();
 
             if mode_seq > 0 {
                 Some(
@@ -3184,15 +3330,51 @@ impl Render for LovelyPicApp {
         };
 
         let right_stage = div()
-            .flex_1()
+            .id("workspace-stage")
+            .w_full()
             .min_w_0()
             .h_full()
             .overflow_hidden()
             .child(if welcome_visible {
                 render_welcome_view(self, window, cx).into_any_element()
+            } else if let Some(workspace) = self.workspace.as_ref().filter(|_| docked) {
+                workspace.area.clone().into_any_element()
             } else {
                 self.canvas.clone().into_any_element()
-            });
+            })
+            .test_support();
+
+        let workspace = if let Some(drawer) = drawer_el {
+            let store = self.store.clone();
+            let max_width = (viewport_w - 540.).clamp(280., 560.);
+            h_resizable("workspace-split")
+                .child(
+                    resizable_panel()
+                        .fixed()
+                        .size(px(drawer_w.clamp(280., max_width)))
+                        .size_range(px(280.)..px(max_width))
+                        .child(drawer),
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(px(440.)..gpui::Pixels::MAX)
+                        .child(right_stage),
+                )
+                .on_resize(move |split, _, cx| {
+                    if let Some(width) = split.read(cx).sizes().first().copied() {
+                        let width = f32::from(width).round() as u16;
+                        store.update(cx, |s, _| {
+                            if s.prefs.drawer_width != Some(width) {
+                                s.prefs.drawer_width = Some(width);
+                                s.persist_prefs();
+                            }
+                        });
+                    }
+                })
+                .into_any_element()
+        } else {
+            right_stage.into_any_element()
+        };
 
         let is_maximized = window.is_maximized();
         let drop_accent = theme.accent;
@@ -3202,11 +3384,8 @@ impl Render for LovelyPicApp {
             theme.border_strong.opacity(0.68)
         };
 
-        // Keep `.track_focus(&self.focus_handle)` on the workspace stage below `topbar` rather
-        // than on this root shell: in gpui 0.2.2, `track_focus` calls `window.prevent_default()`
-        // on bubble-phase `MouseDownEvent`, which would otherwise cause Windows
-        // `handle_nc_mouse_down_msg` to swallow `HTCAPTION` drags and `HTMIN/MAX/CLOSE` clicks.
-        // Keeping `.on_key_down(...)` on the root shell still receives every bubbled shortcut.
+        // Track focus below the title bar so mouse-down handling leaves native Windows
+        // drags and caption buttons alone. Shortcuts still bubble to the root.
         let mut root = div()
             .relative()
             .flex()
@@ -3251,8 +3430,7 @@ impl Render for LovelyPicApp {
                     .overflow_hidden()
                     .track_focus(&self.focus_handle)
                     .child(icon_rail)
-                    .when_some(drawer_el, |el, drawer| el.child(drawer))
-                    .child(right_stage),
+                    .child(div().flex_1().min_w_0().h_full().child(workspace)),
             )
             // Subtle floating OS file-drop banner when dragging external files over the window
             .when(

@@ -5,6 +5,8 @@ use std::io::Cursor;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui::TestSupportExt as _;
+use gpui::component::input::{Editor, EditorState, InputEvent};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AsyncApp, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, MouseButton,
@@ -34,8 +36,29 @@ use crate::theme::{
     RADIUS_CARD, RADIUS_PILL, ThemeColors, hexa_hsla, mono_font, ui_font_medium, ui_font_semibold,
 };
 
-const HEX_ROWS_PER_PAGE: usize = 32;
-const HEX_BYTES_PER_PAGE: usize = HEX_ROWS_PER_PAGE * 16;
+const HEX_COLUMNS: usize = 16;
+
+type HexMatches = Rc<Vec<(usize, usize)>>;
+
+#[derive(Default)]
+struct HexSearch {
+    key: Option<(ChunkId, String)>,
+    hits: HexMatches,
+}
+
+impl HexSearch {
+    fn get(&mut self, chunk: &PngChunk, query: &str) -> HexMatches {
+        if self
+            .key
+            .as_ref()
+            .is_none_or(|(id, q)| *id != chunk.id || q != query)
+        {
+            self.hits = Rc::new(find_hex_or_ascii_matches(&chunk.data, query));
+            self.key = Some((chunk.id, query.to_owned()));
+        }
+        self.hits.clone()
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Pure Helpers
@@ -78,6 +101,12 @@ pub(crate) fn parse_offset_input(raw: &str) -> Option<usize> {
     } else {
         s.parse::<usize>().ok()
     }
+}
+
+fn parse_dimension(raw: &str) -> Option<u32> {
+    raw.parse::<u32>()
+        .ok()
+        .filter(|n| (1..=0x7fff_ffff).contains(n))
 }
 
 fn format_rgb_hex(c: [u8; 3]) -> String {
@@ -124,16 +153,59 @@ fn format_chrm_decimal(raw: u32) -> String {
     format!("{:.5}", raw as f64 / 100_000.0)
 }
 
-/// Splits multi-line text into editable lines, normalizing `\r\n` and `\r` to `\n`
-/// and preserving empty lines (an empty string produces one empty line `[""]`).
-pub(crate) fn split_multiline_text(text: &str) -> Vec<String> {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized.split('\n').map(ToOwned::to_owned).collect()
+fn normalized_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Joins editable lines back into a single `\n`-separated string.
-pub(crate) fn join_multiline_text(lines: &[String]) -> String {
-    lines.join("\n")
+fn editor_language(text: &str) -> &'static str {
+    if text.trim_start().starts_with(['{', '[']) {
+        "json"
+    } else {
+        "plaintext"
+    }
+}
+
+/// Only rewrite whitespace outside strings. Deserializing into a Value would
+/// lose duplicate keys, numeric spelling and possibly the original key order.
+fn format_json(text: &str) -> Result<String, serde_json::Error> {
+    serde_json::from_str::<serde::de::IgnoredAny>(text)?;
+    let mut out = String::with_capacity(text.len());
+    let (mut quoted, mut escaped, mut depth) = (false, false, 0usize);
+    let mut previous = None;
+    for ch in text.chars() {
+        if quoted {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        let closes = matches!(ch, '}' | ']');
+        let opens = matches!(previous, Some('{' | '['));
+        if closes {
+            depth -= 1;
+        }
+        if (closes != opens) || previous == Some(',') {
+            out.push('\n');
+            out.extend(std::iter::repeat_n(' ', depth * 2));
+        }
+        out.push(ch);
+        match ch {
+            '{' | '[' => depth += 1,
+            '"' => quoted = true,
+            ':' => out.push(' '),
+            _ => {}
+        }
+        previous = Some(ch);
+    }
+    Ok(out)
 }
 
 /// Attempts to interpret a search query as an explicit hex byte sequence:
@@ -198,47 +270,31 @@ pub(crate) fn find_hex_or_ascii_matches(data: &[u8], query: &str) -> Vec<(usize,
         return Vec::new();
     }
 
-    if let Some(hex_needle) = parse_hex_search_bytes(trimmed) {
-        let nlen = hex_needle.len();
-        if nlen > 0 && nlen <= data.len() {
-            let mut hits = Vec::new();
-            for i in 0..=(data.len() - nlen) {
-                if data[i..i + nlen] == hex_needle[..] {
-                    hits.push((i, nlen));
-                }
-            }
-            return hits;
-        }
+    let binary = parse_hex_search_bytes(trimmed);
+    let needle = binary.as_deref().unwrap_or_else(|| trimmed.as_bytes());
+    if needle.is_empty() || needle.len() > data.len() {
         return Vec::new();
     }
 
-    let needle = trimmed.as_bytes();
-    let nlen = needle.len();
-    if nlen == 0 || nlen > data.len() {
-        return Vec::new();
-    }
-
-    // Exact case-sensitive search first
     let mut hits = Vec::new();
-    for i in 0..=(data.len() - nlen) {
-        if &data[i..i + nlen] == needle {
-            hits.push((i, nlen));
-        }
+    let finder = memchr::memmem::Finder::new(needle);
+    let mut from = 0;
+    while let Some(relative) = finder.find(&data[from..]) {
+        let start = from + relative;
+        hits.push((start, needle.len()));
+        // Two overlapping matches must both be reachable with Next/Previous.
+        from = start + 1;
     }
-    if !hits.is_empty() {
-        return hits;
-    }
-
-    // Fallback to ASCII case-insensitive search
-    let lower_needle: Vec<u8> = needle.iter().map(u8::to_ascii_lowercase).collect();
-    for i in 0..=(data.len() - nlen) {
-        if data[i..i + nlen]
-            .iter()
-            .zip(lower_needle.iter())
-            .all(|(a, b)| a.to_ascii_lowercase() == *b)
-        {
-            hits.push((i, nlen));
-        }
+    if hits.is_empty() && binary.is_none() && needle.iter().any(u8::is_ascii_alphabetic) {
+        hits.extend(
+            data.windows(needle.len())
+                .enumerate()
+                .filter_map(|(i, bytes)| {
+                    bytes
+                        .eq_ignore_ascii_case(needle)
+                        .then_some((i, needle.len()))
+                }),
+        );
     }
     hits
 }
@@ -639,8 +695,10 @@ pub struct ChunkEditorModalView {
     store: Entity<AppStore>,
     body_scroll_handle: ScrollHandle,
     palette_scroll_handle: ScrollHandle,
-    text_lines_scroll_handle: ScrollHandle,
-    hex_scroll_handle: ScrollHandle,
+    hex_scroll_handle: gpui::UniformListScrollHandle,
+    hex_position: Option<(ChunkId, usize)>,
+    hex_search: HexSearch,
+    snapshot: Option<((u64, u64), Rc<PngDocument>)>,
 
     last_synced_key: Option<(u64, ChunkId, u64)>,
 
@@ -663,9 +721,7 @@ pub struct ChunkEditorModalView {
     text_keyword_input: Entity<BentoTextInput>,
     text_lang_input: Entity<BentoTextInput>,
     text_trans_kw_input: Entity<BentoTextInput>,
-    text_lines: Vec<String>,
-    text_active_line: usize,
-    text_line_input: Entity<BentoTextInput>,
+    text_editor: Entity<EditorState>,
     text_ai_expanded: bool,
 
     // Critical & Color Metadata Studio
@@ -690,7 +746,7 @@ pub struct ChunkEditorModalView {
 }
 
 impl ChunkEditorModalView {
-    pub fn new(store: Entity<AppStore>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
 
         let pal_hex_input = cx.new(|cx| {
@@ -698,12 +754,14 @@ impl ChunkEditorModalView {
                 .with_monospace(true)
                 .with_value("#000000")
                 .with_placeholder("#RRGGBB")
+                .with_validation(|v| parse_hex_rgb(v).is_some(), "#RRGGBB", "#RRGGBB")
         });
         let pal_swap_target_input = cx.new(|cx| {
             BentoTextInput::new(cx)
                 .with_monospace(true)
                 .with_value("0")
                 .with_placeholder("0..255")
+                .with_validation(|v| v.parse::<u8>().is_ok(), "0–255", "0–255")
         });
         let trns_raw_inputs = [
             cx.new(|cx| BentoTextInput::new(cx).with_monospace(true).with_placeholder("0")),
@@ -721,21 +779,32 @@ impl ChunkEditorModalView {
         });
         let text_trans_kw_input =
             cx.new(|cx| BentoTextInput::new(cx).with_placeholder("Translated keyword"));
-        let text_line_input = cx.new(|cx| {
-            BentoTextInput::new(cx)
-                .with_monospace(true)
-                .with_placeholder("Edit active line, press Enter to add a new line")
+        let text_editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("plaintext")
+                .line_number(true)
+                .soft_wrap(true)
+                .searchable(true)
         });
-
         let ihdr_w_input = cx.new(|cx| {
             BentoTextInput::new(cx)
                 .with_monospace(true)
                 .with_placeholder("Width")
+                .with_validation(
+                    |v| parse_dimension(v).is_some(),
+                    "宽度须为正整数",
+                    "Use a positive width",
+                )
         });
         let ihdr_h_input = cx.new(|cx| {
             BentoTextInput::new(cx)
                 .with_monospace(true)
                 .with_placeholder("Height")
+                .with_validation(
+                    |v| parse_dimension(v).is_some(),
+                    "高度须为正整数",
+                    "Use a positive height",
+                )
         });
 
         let chrm_inputs = [
@@ -779,11 +848,13 @@ impl ChunkEditorModalView {
             BentoTextInput::new(cx)
                 .with_monospace(true)
                 .with_placeholder("100")
+                .with_validation(|v| v.parse::<u16>().is_ok(), "0–65535", "0–65535")
         });
         let fctl_delay_den_input = cx.new(|cx| {
             BentoTextInput::new(cx)
                 .with_monospace(true)
                 .with_placeholder("1000")
+                .with_validation(|v| v.parse::<u16>().is_ok(), "0–65535", "0–65535")
         });
 
         let hex_search_input = cx.new(|cx| {
@@ -806,6 +877,11 @@ impl ChunkEditorModalView {
             BentoTextInput::new(cx)
                 .with_monospace(true)
                 .with_placeholder("89 50 4E 47")
+                .with_validation(
+                    |v| forensics::parse_hex_patch(v).is_ok_and(|b| !b.is_empty()),
+                    "每个字节需要两位十六进制数，如 FF 00",
+                    "Enter pairs of hex digits, e.g. FF 00",
+                )
         });
 
         // Subscribe to palette hex submit
@@ -816,22 +892,14 @@ impl ChunkEditorModalView {
         })
         .detach();
 
-        // Subscribe to active text line changes & Enter -> insert line below
-        cx.subscribe(&text_line_input, |this, _, ev: &TextInputEvent, cx| {
-            match ev {
-                TextInputEvent::Changed(val) => {
-                    if this.text_lines.is_empty() {
-                        this.text_lines.push(val.clone());
-                        this.text_active_line = 0;
-                    } else {
-                        let idx = this.text_active_line.min(this.text_lines.len() - 1);
-                        this.text_lines[idx] = val.clone();
-                    }
-                    cx.notify();
+        cx.subscribe(&text_editor, |_, editor, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let state = editor.read(cx);
+                let lang = editor_language(&state.value());
+                if state.language_name().as_ref() != lang {
+                    editor.update(cx, |state, cx| state.set_highlighter(lang, cx));
                 }
-                TextInputEvent::Submitted(_) => {
-                    this.insert_text_line_after_active(cx);
-                }
+                cx.notify();
             }
         })
         .detach();
@@ -876,8 +944,10 @@ impl ChunkEditorModalView {
             store,
             body_scroll_handle: ScrollHandle::new(),
             palette_scroll_handle: ScrollHandle::new(),
-            text_lines_scroll_handle: ScrollHandle::new(),
-            hex_scroll_handle: ScrollHandle::new(),
+            hex_scroll_handle: gpui::UniformListScrollHandle::new(),
+            hex_position: None,
+            hex_search: HexSearch::default(),
+            snapshot: None,
 
             last_synced_key: None,
 
@@ -902,9 +972,7 @@ impl ChunkEditorModalView {
             text_keyword_input,
             text_lang_input,
             text_trans_kw_input,
-            text_lines: vec![String::new()],
-            text_active_line: 0,
-            text_line_input,
+            text_editor,
             text_ai_expanded: true,
 
             ihdr_w_input,
@@ -927,6 +995,13 @@ impl ChunkEditorModalView {
         }
     }
 
+    pub(crate) fn reset_session(&mut self) {
+        self.snapshot = None;
+        self.hex_search = HexSearch::default();
+        self.hex_position = None;
+        self.last_synced_key = None;
+    }
+
     fn update_all_input_themes(&self, theme: ThemeColors, cx: &mut Context<Self>) {
         self.pal_hex_input.update(cx, |i, _| i.set_theme(theme));
         self.pal_swap_target_input
@@ -939,7 +1014,6 @@ impl ChunkEditorModalView {
         self.text_lang_input.update(cx, |i, _| i.set_theme(theme));
         self.text_trans_kw_input
             .update(cx, |i, _| i.set_theme(theme));
-        self.text_line_input.update(cx, |i, _| i.set_theme(theme));
         self.ihdr_w_input.update(cx, |i, _| i.set_theme(theme));
         self.ihdr_h_input.update(cx, |i, _| i.set_theme(theme));
         for inp in &self.chrm_inputs {
@@ -969,6 +1043,7 @@ impl ChunkEditorModalView {
         doc: &PngDocument,
         chunk: &PngChunk,
         hex_search_query: &str,
+        window: &mut Window,
         theme: ThemeColors,
         cx: &mut Context<Self>,
     ) {
@@ -982,6 +1057,19 @@ impl ChunkEditorModalView {
             .last_synced_key
             .is_none_or(|(prev_tab, prev_id, _)| prev_tab != tab_id || prev_id != chunk.id);
         self.last_synced_key = Some(key);
+        let len = chunk.data.len();
+        for (field, max) in [
+            (&self.hex_offset_input, len),
+            (&self.hex_jump_input, len.saturating_sub(1)),
+        ] {
+            field.update(cx, |input, _| {
+                input.set_validation(
+                    move |raw| parse_offset_input(raw).is_some_and(|n| n <= max),
+                    "偏移无效或越界",
+                    "Invalid offset",
+                )
+            });
+        }
 
         if chunk_switched {
             self.hex_active_match_idx = 0;
@@ -1035,25 +1123,21 @@ impl ChunkEditorModalView {
                     self.text_trans_kw_input.update(cx, |i, cx| {
                         i.set_value(entry.translated_keyword.unwrap_or_default(), cx)
                     });
-                    let lines = split_multiline_text(&entry.text);
-                    self.text_lines = if lines.is_empty() {
-                        vec![String::new()]
-                    } else {
-                        lines
-                    };
-                    self.text_active_line = if chunk_switched {
-                        0
-                    } else {
-                        self.text_active_line.min(self.text_lines.len() - 1)
-                    };
-                    let active = self.text_lines[self.text_active_line].clone();
-                    self.text_line_input
-                        .update(cx, |i, cx| i.set_value(active, cx));
+                    self.text_editor.update(cx, |editor, cx| {
+                        editor.set_highlighter(editor_language(&entry.text), cx);
+                        editor.set_value(normalized_text(&entry.text), window, cx);
+                    });
                 } else {
                     self.text_itxt_compressed = chunk.chunk_type == ChunkType::ZTXT;
-                    self.text_lines = vec![String::new()];
-                    self.text_active_line = 0;
-                    self.text_line_input.update(cx, |i, cx| i.set_value("", cx));
+                    for field in [
+                        &self.text_keyword_input,
+                        &self.text_lang_input,
+                        &self.text_trans_kw_input,
+                    ] {
+                        field.update(cx, |input, cx| input.clear(cx));
+                    }
+                    self.text_editor
+                        .update(cx, |editor, cx| editor.set_value("", window, cx));
                 }
             }
             ChunkType::IHDR => {
@@ -1183,7 +1267,7 @@ impl ChunkEditorModalView {
                 .spawn(async move { std::fs::write(&path, &bytes) })
                 .await;
 
-            let _ = store.update(cx, |store, cx| {
+            store.update(cx, |store, cx| {
                 let lang = store.prefs.lang;
                 match write_res {
                     Ok(()) => {
@@ -1393,48 +1477,25 @@ impl ChunkEditorModalView {
         });
     }
 
-    fn insert_text_line_after_active(&mut self, cx: &mut Context<Self>) {
-        if self.text_lines.is_empty() {
-            self.text_lines.push(String::new());
-            self.text_active_line = 0;
-        } else {
-            let idx = self.text_active_line.min(self.text_lines.len() - 1);
-            self.text_lines.insert(idx + 1, String::new());
-            self.text_active_line = idx + 1;
-        }
-        self.text_line_input.update(cx, |i, cx| i.set_value("", cx));
-        cx.notify();
+    pub fn editing_text(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.text_editor.read(cx).has_selection_focus(window, cx)
     }
 
-    fn delete_active_text_line(&mut self, cx: &mut Context<Self>) {
-        if self.text_lines.len() <= 1 {
-            self.text_lines = vec![String::new()];
-            self.text_active_line = 0;
-            self.text_line_input.update(cx, |i, cx| i.set_value("", cx));
-            cx.notify();
-            return;
+    fn format_text_json(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match format_json(&self.text_editor.read(cx).value()) {
+            Ok(pretty) => self
+                .text_editor
+                .update(cx, |state, cx| state.replace_all(pretty, window, cx)),
+            Err(err) => self.store.update(cx, |store, cx| {
+                store
+                    .prefs
+                    .show_toast(ToastLevel::Error, format!("JSON · {err}"));
+                cx.notify();
+            }),
         }
-        let idx = self.text_active_line.min(self.text_lines.len() - 1);
-        self.text_lines.remove(idx);
-        self.text_active_line = idx.min(self.text_lines.len() - 1);
-        let cur = self.text_lines[self.text_active_line].clone();
-        self.text_line_input
-            .update(cx, |i, cx| i.set_value(cur, cx));
-        cx.notify();
     }
 
-    fn select_text_line(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx >= self.text_lines.len() {
-            return;
-        }
-        self.text_active_line = idx;
-        let line = self.text_lines[idx].clone();
-        self.text_line_input
-            .update(cx, |i, cx| i.set_value(line, cx));
-        cx.notify();
-    }
-
-    fn paste_full_text_from_clipboard(&mut self, cx: &mut Context<Self>) {
+    fn paste_full_text_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(clip) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             self.store.update(cx, |s, cx| {
                 s.prefs.show_toast(
@@ -1445,17 +1506,10 @@ impl ChunkEditorModalView {
             });
             return;
         };
-        let lines = split_multiline_text(&clip);
-        self.text_lines = if lines.is_empty() {
-            vec![String::new()]
-        } else {
-            lines
-        };
-        self.text_active_line = 0;
-        let first = self.text_lines[0].clone();
-        self.text_line_input
-            .update(cx, |i, cx| i.set_value(first, cx));
-        let count = self.text_lines.len();
+        let text = normalized_text(&clip);
+        let count = text.split('\n').count();
+        self.text_editor
+            .update(cx, |state, cx| state.replace_all(text, window, cx));
         self.store.update(cx, |s, cx| {
             s.prefs.show_toast(
                 ToastLevel::Success,
@@ -1468,12 +1522,13 @@ impl ChunkEditorModalView {
         });
     }
 
-    fn import_text_file(&mut self, cx: &mut Context<Self>) {
+    fn import_text_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = {
             let lang = self.store.read(cx).prefs.lang;
             tr(lang, "导入文本文件 (.txt)", "Import Text File (.txt)").to_string()
         };
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        let source_key = self.last_synced_key;
+        cx.spawn_in(window, async move |this, cx| {
             let path = cx
                 .background_executor()
                 .spawn(async move {
@@ -1491,19 +1546,13 @@ impl ChunkEditorModalView {
                 .spawn(async move { std::fs::read_to_string(&path) })
                 .await;
 
-            let _ = this.update(cx, |view, cx| match read_res {
+            let _ = this.update_in(cx, |view, window, cx| match read_res {
+                Ok(_) if source_key != view.last_synced_key => {}
                 Ok(content) => {
-                    let lines = split_multiline_text(&content);
-                    view.text_lines = if lines.is_empty() {
-                        vec![String::new()]
-                    } else {
-                        lines
-                    };
-                    view.text_active_line = 0;
-                    let first = view.text_lines[0].clone();
-                    view.text_line_input
-                        .update(cx, |i, cx| i.set_value(first, cx));
-                    let count = view.text_lines.len();
+                    let text = normalized_text(&content);
+                    let count = text.split('\n').count();
+                    view.text_editor
+                        .update(cx, |state, cx| state.replace_all(text, window, cx));
                     view.store.update(cx, |s, cx| {
                         s.prefs.show_toast(
                             ToastLevel::Success,
@@ -1527,17 +1576,8 @@ impl ChunkEditorModalView {
     }
 
     fn apply_text_chunk_save(&mut self, chunk_id: ChunkId, cx: &mut Context<Self>) {
-        // Flush active line editor buffer before joining
-        let active_val = self.text_line_input.read(cx).value().to_string();
-        if self.text_lines.is_empty() {
-            self.text_lines.push(active_val);
-            self.text_active_line = 0;
-        } else {
-            let idx = self.text_active_line.min(self.text_lines.len() - 1);
-            self.text_lines[idx] = active_val;
-        }
         let keyword = self.text_keyword_input.read(cx).value().to_string();
-        let full_text = join_multiline_text(&self.text_lines);
+        let full_text = self.text_editor.read(cx).value().to_string();
         let target_type = self.text_target_type;
         let itxt_comp = self.text_itxt_compressed;
         let lang_tag = self.text_lang_input.read(cx).value().trim().to_string();
@@ -1840,7 +1880,7 @@ impl ChunkEditorModalView {
                 .spawn(async move { std::fs::read(&path) })
                 .await;
 
-            let _ = store.update(cx, |s, cx| {
+            store.update(cx, |s, cx| {
                 let lang = s.prefs.lang;
                 match read_res {
                     Ok(raw_icc) if !raw_icc.is_empty() => {
@@ -1887,7 +1927,7 @@ impl ChunkEditorModalView {
     fn apply_ihdr_dims_input(&mut self, chunk_id: ChunkId, base: IhdrInfo, cx: &mut Context<Self>) {
         let rw = self.ihdr_w_input.read(cx).value().trim().to_string();
         let rh = self.ihdr_h_input.read(cx).value().trim().to_string();
-        let (Ok(w), Ok(h)) = (rw.parse::<u32>(), rh.parse::<u32>()) else {
+        let (Some(w), Some(h)) = (parse_dimension(&rw), parse_dimension(&rh)) else {
             self.store.update(cx, |s, cx| {
                 s.prefs.show_toast(
                     ToastLevel::Error,
@@ -1902,8 +1942,8 @@ impl ChunkEditorModalView {
             return;
         };
         let mut next_ihdr = base;
-        next_ihdr.width = w.max(1);
-        next_ihdr.height = h.max(1);
+        next_ihdr.width = w;
+        next_ihdr.height = h;
         self.store.update(cx, |s, cx| {
             let lang = s.prefs.lang;
             if let Some(tab) = s.active_tab_mut() {
@@ -1977,7 +2017,10 @@ impl ChunkEditorModalView {
             else {
                 return;
             };
-            (find_hex_or_ascii_matches(&chunk.data, &query), self.hex_active_match_idx)
+            (
+                self.hex_search.get(chunk, &query),
+                self.hex_active_match_idx,
+            )
         };
 
         if matches.is_empty() {
@@ -1987,13 +2030,13 @@ impl ChunkEditorModalView {
         let next_idx = ((cur_idx as isize + delta).rem_euclid(len)) as usize;
         self.hex_active_match_idx = next_idx;
         let (match_off, _) = matches[next_idx];
-        let target_page = (match_off / HEX_BYTES_PER_PAGE) * HEX_BYTES_PER_PAGE;
+        self.hex_position = None;
 
         self.hex_offset_input
             .update(cx, |i, cx| i.set_value(format!("0x{match_off:X}"), cx));
         self.store.update(cx, |store, cx| {
             if let Some(modal) = store.prefs.chunk_editor_modal.as_mut() {
-                modal.hex_page_offset = target_page;
+                modal.hex_offset = match_off;
                 modal.hex_search_query = query;
             }
             cx.notify();
@@ -2032,12 +2075,15 @@ impl ChunkEditorModalView {
                 off.min(total - 1)
             }
         };
-        let page = (clamped_off / HEX_BYTES_PER_PAGE) * HEX_BYTES_PER_PAGE;
+        if off != clamped_off {
+            return;
+        }
+        self.hex_position = None;
         self.hex_offset_input
             .update(cx, |i, cx| i.set_value(format!("0x{clamped_off:X}"), cx));
         self.store.update(cx, |s, cx| {
             if let Some(modal) = s.prefs.chunk_editor_modal.as_mut() {
-                modal.hex_page_offset = page;
+                modal.hex_offset = clamped_off;
             }
             cx.notify();
         });
@@ -2217,7 +2263,8 @@ impl ChunkEditorModalView {
                         }
                         cx.notify();
                     });
-                })),
+                }))
+                .test_support(),
             );
 
         let stepper = div()
@@ -2448,6 +2495,7 @@ impl ChunkEditorModalView {
     #[allow(clippy::too_many_arguments)]
     fn render_structured_body(
         &self,
+        modal_height: f32,
         doc: &PngDocument,
         chunk: &PngChunk,
         palette_indices: Option<&[u8]>,
@@ -2469,7 +2517,7 @@ impl ChunkEditorModalView {
                 }
             }
             ChunkType::TEXT | ChunkType::ZTXT | ChunkType::ITXT => {
-                self.render_text_studio(chunk, lang, theme, cx)
+                self.render_text_studio(chunk, modal_height, lang, theme, cx)
             }
             ChunkType::IHDR => self.render_ihdr_editor(chunk, safety_mode, lang, theme, cx),
             ChunkType::CHRM => self.render_chrm_editor(chunk, lang, theme, cx),
@@ -3270,17 +3318,18 @@ impl ChunkEditorModalView {
     fn render_text_studio(
         &self,
         chunk: &PngChunk,
+        modal_height: f32,
         lang: Lang,
         theme: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> Div {
         let chunk_id = chunk.id;
         let target_type = self.text_target_type;
-        let full_text = join_multiline_text(&self.text_lines);
+        let full_text = self.text_editor.read(cx).value().to_string();
         let total_chars = full_text.chars().count();
         let total_utf8_bytes = full_text.len();
-        let line_count = self.text_lines.len();
-        let active_line = self.text_active_line.min(line_count.saturating_sub(1));
+        let line_count = full_text.split('\n').count();
+        let is_json = editor_language(&full_text) == "json";
         let kw_cur = self.text_keyword_input.read(cx).value().to_string();
 
         // Detect AI Prompt metadata on current edited keyword & text
@@ -3438,31 +3487,59 @@ impl ChunkEditorModalView {
                     .gap(px(5.0))
                     .child(
                         compact_button(
-                            "cem-text-add-line",
-                            tr(lang, "+ 新增行", "+ Add Line"),
-                            ButtonVariant::SoftAccent,
+                            "cem-text-find",
+                            tr(lang, "查找", "Find"),
+                            ButtonVariant::Ghost,
                             false,
                             theme,
                         )
-                        .h(px(26.0))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.insert_text_line_after_active(cx);
-                        })),
+                            this.text_editor
+                                .update(cx, |e, cx| e.open_search(false, cx));
+                        }))
+                        .test_support(),
                     )
-                    .child(
-                        compact_button_with_icon(
-                            "cem-text-del-line",
-                            IconName::Trash,
-                            tr(lang, "删除当前行", "Delete Line"),
-                            ButtonVariant::Danger,
-                            false,
-                            theme,
+                    .when(is_json, |el| {
+                        el.child(
+                            compact_button(
+                                "cem-format-json",
+                                tr(lang, "格式化 JSON", "Format JSON"),
+                                ButtonVariant::SoftAccent,
+                                false,
+                                theme,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.format_text_json(window, cx)
+                                }),
+                            )
+                            .test_support(),
                         )
-                        .h(px(26.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.delete_active_text_line(cx);
-                        })),
-                    ),
+                        .child(
+                            compact_button(
+                                "cem-fold-json",
+                                tr(lang, "折叠", "Fold"),
+                                ButtonVariant::Ghost,
+                                false,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.text_editor.update(cx, |e, cx| e.fold_all(cx))
+                            })),
+                        )
+                        .child(
+                            compact_button(
+                                "cem-unfold-json",
+                                tr(lang, "展开", "Unfold"),
+                                ButtonVariant::Ghost,
+                                false,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.text_editor.update(cx, |e, cx| e.unfold_all(cx))
+                            })),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -3479,8 +3556,8 @@ impl ChunkEditorModalView {
                             theme,
                         )
                         .h(px(26.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.paste_full_text_from_clipboard(cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.paste_full_text_from_clipboard(window, cx);
                         })),
                     )
                     .child(
@@ -3515,8 +3592,8 @@ impl ChunkEditorModalView {
                             theme,
                         )
                         .h(px(26.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.import_text_file(cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.import_text_file(window, cx);
                         })),
                     )
                     .child(
@@ -3543,67 +3620,9 @@ impl ChunkEditorModalView {
                     ),
             );
 
-        // Scrollable line-numbered multi-line viewer/selector
-        let mut lines_list = div().flex().flex_col().gap(px(2.0)).w_full();
-        for (idx, line) in self.text_lines.iter().enumerate() {
-            let is_active = idx == active_line;
-            let hover_bg = theme.surface_hover;
-            let display_line = if line.is_empty() {
-                " ".to_string()
-            } else {
-                line.clone()
-            };
-            lines_list = lines_list.child(
-                div()
-                    .id(("cem-text-line-row", idx as u64))
-                    .flex()
-                    .items_start()
-                    .gap(px(8.0))
-                    .w_full()
-                    .px(px(8.0))
-                    .py(px(3.5))
-                    .rounded(px(6.0))
-                    .bg(if is_active {
-                        theme.accent_soft
-                    } else {
-                        theme.card_bg.opacity(0.0)
-                    })
-                    .border_1()
-                    .border_color(if is_active {
-                        theme.accent_border
-                    } else {
-                        theme.card_bg.opacity(0.0)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_text_line(idx, cx);
-                    }))
-                    .child(
-                        div()
-                            .w(px(30.0))
-                            .flex_shrink_0()
-                            .font(mono_font())
-                            .text_size(px(10.5))
-                            .text_color(if is_active {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(format!("{:>3}", idx + 1)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font(mono_font())
-                            .text_size(px(11.5))
-                            .line_height(px(16.0))
-                            .text_color(theme.text_primary)
-                            .child(display_line),
-                    ),
-            );
-        }
+        // Leave space for the header, metadata fields, toolbar and save button.
+        let chrome_height = if ai_info.is_some() { 390. } else { 336. };
+        let editor_height = (modal_height - chrome_height).clamp(130., 246.);
 
         // Collapsible AI Prompt Quick View
         let ai_strip = ai_info.map(|ai| {
@@ -3736,37 +3755,17 @@ impl ChunkEditorModalView {
             )
             .child(meta_row)
             .child(line_toolbar)
-            // Active line editor
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                    .id("cem-text-editor")
                     .w_full()
-                    .child(pill_badge(
-                        match lang {
-                            Lang::Zh => format!("第 {} 行", active_line + 1),
-                            Lang::En => format!("Line {}", active_line + 1),
-                        },
-                        theme.accent_soft,
-                        theme.accent,
-                    ))
-                    .child(div().flex_1().min_w_0().child(self.text_line_input.clone())),
-            )
-            // Line-numbered multi-line scrollable canvas
-            .child(
-                div()
-                    .id("cem-text-lines-scroll")
-                    .w_full()
-                    .h(px(210.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.text_lines_scroll_handle)
-                    .p(px(6.0))
-                    .rounded(px(10.0))
-                    .bg(theme.subcard_bg)
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .child(lines_list),
+                    .font(mono_font())
+                    .child(
+                        Editor::new(&self.text_editor)
+                            .h(px(editor_height))
+                            .aria_label(tr(lang, "文本块内容", "Chunk text")),
+                    )
+                    .test_support(),
             )
             .when_some(ai_strip, |el, strip| el.child(strip))
             // Commit footer
@@ -3783,8 +3782,8 @@ impl ChunkEditorModalView {
                             .text_color(theme.text_muted)
                             .child(tr(
                                 lang,
-                                "点击任意行即可在上方编辑；按 Enter 可在当前行后新增一行。",
-                                "Click any line to edit above; press Enter to insert a new line below.",
+                                "Ctrl+F 查找 · Ctrl+Z 撤销 · 保存后写入图片",
+                                "Ctrl+F to find · Ctrl+Z to undo · Save to write the chunk",
                             )),
                     )
                     .child(
@@ -3798,7 +3797,8 @@ impl ChunkEditorModalView {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.apply_text_chunk_save(chunk_id, cx);
-                        })),
+                        }))
+                        .test_support(),
                     ),
             )
     }
@@ -5900,18 +5900,20 @@ impl ChunkEditorModalView {
                                 false,
                                 theme,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |s, cx| {
-                                    if let Some(tab) = s.active_tab_mut() {
-                                        tab.selected_chunk_id = Some(fctl_id);
-                                    }
-                                    if let Some(m) = s.prefs.chunk_editor_modal.as_mut() {
-                                        m.chunk_id = fctl_id;
-                                        m.hex_page_offset = 0;
-                                    }
-                                    cx.notify();
-                                });
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        if let Some(tab) = s.active_tab_mut() {
+                                            tab.selected_chunk_id = Some(fctl_id);
+                                        }
+                                        if let Some(m) = s.prefs.chunk_editor_modal.as_mut() {
+                                            m.chunk_id = fctl_id;
+                                            m.hex_offset = 0;
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            )),
                         ),
                 )
             })
@@ -6036,26 +6038,27 @@ impl ChunkEditorModalView {
     // -----------------------------------------------------------------------
 
     fn render_hex_body(
-        &self,
-        chunk: &PngChunk,
-        page_offset: usize,
+        &mut self,
+        doc: Rc<PngDocument>,
+        chunk_index: usize,
+        offset: usize,
         search_query: &str,
         lang: Lang,
         theme: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> Div {
+        let chunk = &doc.chunks[chunk_index];
         let total = chunk.data.len();
-        let aligned_page = if total == 0 {
-            0
-        } else {
-            let max_page = (total.saturating_sub(1) / HEX_BYTES_PER_PAGE) * HEX_BYTES_PER_PAGE;
-            (page_offset / HEX_BYTES_PER_PAGE * HEX_BYTES_PER_PAGE).min(max_page)
-        };
-        let page_end = (aligned_page + HEX_BYTES_PER_PAGE).min(total);
-        let has_prev = aligned_page > 0;
-        let has_next = page_end < total;
-
-        let matches = find_hex_or_ascii_matches(&chunk.data, search_query);
+        let row_count = total.div_ceil(HEX_COLUMNS);
+        let offset = offset.min(total.saturating_sub(1));
+        if self.hex_position != Some((chunk.id, offset)) {
+            self.hex_position = Some((chunk.id, offset));
+            self.hex_scroll_handle
+                .scroll_to_item_strict(offset / HEX_COLUMNS, gpui::ScrollStrategy::Center);
+            self.hex_offset_input
+                .update(cx, |i, cx| i.set_value(format!("0x{offset:X}"), cx));
+        }
+        let matches = self.hex_search.get(chunk, search_query);
         let active_match_idx = if matches.is_empty() {
             0
         } else {
@@ -6071,7 +6074,7 @@ impl ChunkEditorModalView {
             format!("{} / {}", active_match_idx + 1, matches.len())
         };
 
-        // Top search + jump + pagination toolbar
+        // Search and jump toolbar
         let search_bar = div()
             .flex()
             .items_center()
@@ -6159,116 +6162,6 @@ impl ChunkEditorModalView {
                     ),
             );
 
-        // Pagination info bar
-        let paging_bar = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .w_full()
-            .child(
-                div()
-                    .font(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(theme.text_secondary)
-                    .child(match lang {
-                        Lang::Zh => format!(
-                            "当前页 0x{aligned_page:06X}..0x{page_end:06X} / 共 {total} B · 每页 512 B (32 行 × 16 字节)"
-                        ),
-                        Lang::En => format!(
-                            "Page 0x{aligned_page:06X}..0x{page_end:06X} / {total} B · 512 B/page (32 × 16 bytes)"
-                        ),
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .flex_shrink_0()
-                    .when(has_prev, |el| {
-                        el.child(
-                            compact_button(
-                                "cem-hex-page-start",
-                                "0x0",
-                                ButtonVariant::Ghost,
-                                false,
-                                theme,
-                            )
-                            .h(px(24.0))
-                            .font(mono_font())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |s, cx| {
-                                    if let Some(m) = s.prefs.chunk_editor_modal.as_mut() {
-                                        m.hex_page_offset = 0;
-                                    }
-                                    cx.notify();
-                                });
-                            })),
-                        )
-                    })
-                    .child(
-                        compact_button(
-                            "cem-hex-page-prev",
-                            tr(lang, "上一页", "Prev Page"),
-                            ButtonVariant::Secondary,
-                            false,
-                            theme,
-                        )
-                        .h(px(24.0))
-                        .when(!has_prev, |el| el.opacity(0.4))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if has_prev {
-                                this.store.update(cx, |s, cx| {
-                                    if let Some(m) = s.prefs.chunk_editor_modal.as_mut() {
-                                        m.hex_page_offset =
-                                            aligned_page.saturating_sub(HEX_BYTES_PER_PAGE);
-                                    }
-                                    cx.notify();
-                                });
-                            }
-                        })),
-                    )
-                    .child(
-                        compact_button(
-                            "cem-hex-page-next",
-                            tr(lang, "下一页", "Next Page"),
-                            ButtonVariant::Secondary,
-                            false,
-                            theme,
-                        )
-                        .h(px(24.0))
-                        .when(!has_next, |el| el.opacity(0.4))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if has_next {
-                                this.store.update(cx, |s, cx| {
-                                    if let Some(m) = s.prefs.chunk_editor_modal.as_mut() {
-                                        m.hex_page_offset = aligned_page + HEX_BYTES_PER_PAGE;
-                                    }
-                                    cx.notify();
-                                });
-                            }
-                        })),
-                    ),
-            );
-
-        // Helper: check highlight state of byte at `abs_off`
-        // 0 = normal, 1 = match, 2 = active match
-        let byte_match_level = |abs_off: usize| -> u8 {
-            if active_match_range.is_some_and(|(s, l)| abs_off >= s && abs_off < s + l) {
-                return 2;
-            }
-            for &(s, l) in &matches {
-                if abs_off >= s && abs_off < s + l {
-                    return 1;
-                }
-                if s > abs_off {
-                    break;
-                }
-            }
-            0
-        };
-
         // 16-byte-per-row Hex + ASCII table
         let header_ruler = div()
             .flex()
@@ -6292,121 +6185,148 @@ impl ChunkEditorModalView {
             )
             .child(div().w(px(136.0)).flex_shrink_0().child("ASCII"));
 
-        let mut rows_col = div().flex().flex_col().gap(px(1.0)).w_full();
-        if total == 0 {
-            rows_col = rows_col.child(
-                div()
-                    .p(px(16.0))
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child(tr(
-                        lang,
-                        "当前数据块载荷为空（0 B），可在下方补丁器写入新字节。",
-                        "Empty chunk payload (0 B). Use the patch bar below to append bytes.",
-                    )),
-            );
+        let rows = if total == 0 {
+            div()
+                .p(px(16.0))
+                .text_xs()
+                .text_color(theme.text_muted)
+                .child(tr(
+                    lang,
+                    "当前数据块载荷为空（0 B），可在下方补丁器写入新字节。",
+                    "Empty chunk payload (0 B). Use the patch bar below to append bytes.",
+                ))
+                .into_any_element()
         } else {
-            let page_slice = &chunk.data[aligned_page..page_end];
-            for (r_idx, row_bytes) in page_slice.chunks(16).enumerate() {
-                let row_off = aligned_page + r_idx * 16;
-                let hover_bg = theme.surface_hover;
+            let data = doc.clone();
+            let theme = *theme;
+            gpui::uniform_list(
+                "cem-hex-table-scroll",
+                row_count,
+                cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                    let bytes = &data.chunks[chunk_index].data;
+                    range
+                        .map(|r_idx| {
+                            let row_off = r_idx * HEX_COLUMNS;
+                            let row_bytes =
+                                &bytes[row_off..(row_off + HEX_COLUMNS).min(bytes.len())];
+                            // All matches have the same length. Only the latest start before
+                            // a byte can cover it if an earlier match also covers that byte.
+                            let byte_match_level = |pos: usize| {
+                                if active_match_range
+                                    .is_some_and(|(s, l)| (s..s + l).contains(&pos))
+                                {
+                                    return 2;
+                                }
+                                let i = matches.partition_point(|&(s, _)| s <= pos);
+                                u8::from(i > 0 && pos - matches[i - 1].0 < matches[i - 1].1)
+                            };
+                            let hover_bg = theme.surface_hover;
 
-                let mut hex_cells = div().flex().items_center().gap(px(2.5)).flex_1();
-                let mut ascii_cells = div().flex().items_center().w(px(136.0)).flex_shrink_0();
+                            let mut hex_cells = div().flex().items_center().gap(px(2.5)).flex_1();
+                            let mut ascii_cells =
+                                div().flex().items_center().w(px(136.0)).flex_shrink_0();
 
-                for col in 0..16usize {
-                    if col == 8 {
-                        hex_cells = hex_cells.child(div().w(px(8.0)).flex_shrink_0());
-                    }
-                    if let Some(&b) = row_bytes.get(col) {
-                        let abs_off = row_off + col;
-                        let level = byte_match_level(abs_off);
-                        let (cell_bg, cell_fg) = match level {
-                            2 => (theme.accent, theme.text_on_accent),
-                            1 => (theme.warning_soft, theme.warning),
-                            _ => (theme.card_bg.opacity(0.0), theme.text_primary),
-                        };
-                        let ascii_ch = if (0x20..=0x7E).contains(&b) {
-                            (b as char).to_string()
-                        } else {
-                            ".".to_string()
-                        };
-                        let ascii_fg = match level {
-                            2 => theme.text_on_accent,
-                            1 => theme.warning,
-                            _ if (0x20..=0x7E).contains(&b) => theme.teal,
-                            _ => theme.text_muted,
-                        };
+                            for col in 0..16usize {
+                                if col == 8 {
+                                    hex_cells = hex_cells.child(div().w(px(8.0)).flex_shrink_0());
+                                }
+                                if let Some(&b) = row_bytes.get(col) {
+                                    let abs_off = row_off + col;
+                                    let level = byte_match_level(abs_off);
+                                    let (cell_bg, cell_fg) = match level {
+                                        2 => (theme.accent, theme.text_on_accent),
+                                        1 => (theme.warning_soft, theme.warning),
+                                        _ => (theme.card_bg.opacity(0.0), theme.text_primary),
+                                    };
+                                    let ascii_ch = if (0x20..=0x7E).contains(&b) {
+                                        (b as char).to_string()
+                                    } else {
+                                        ".".to_string()
+                                    };
+                                    let ascii_fg = match level {
+                                        2 => theme.text_on_accent,
+                                        1 => theme.warning,
+                                        _ if (0x20..=0x7E).contains(&b) => theme.teal,
+                                        _ => theme.text_muted,
+                                    };
 
-                        hex_cells = hex_cells.child(
+                                    hex_cells = hex_cells.child(
+                                        div()
+                                            .id(("cem-hex-b", abs_off as u64))
+                                            .px(px(2.0))
+                                            .rounded(px(3.0))
+                                            .bg(cell_bg)
+                                            .text_color(cell_fg)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.hex_offset_input.update(cx, |i, cx| {
+                                                    i.set_value(format!("0x{abs_off:X}"), cx)
+                                                });
+                                            }))
+                                            .child(format!("{b:02X}")),
+                                    );
+
+                                    ascii_cells = ascii_cells.child(
+                                        div()
+                                            .w(px(8.0))
+                                            .rounded(px(2.0))
+                                            .bg(cell_bg)
+                                            .text_color(ascii_fg)
+                                            .child(ascii_ch),
+                                    );
+                                } else {
+                                    hex_cells = hex_cells.child(
+                                        div()
+                                            .px(px(2.0))
+                                            .text_color(theme.text_muted.opacity(0.25))
+                                            .child("  "),
+                                    );
+                                    ascii_cells = ascii_cells.child(div().w(px(8.0)));
+                                }
+                            }
+
                             div()
-                                .id(("cem-hex-b", abs_off as u64))
-                                .px(px(2.0))
-                                .rounded(px(3.0))
-                                .bg(cell_bg)
-                                .text_color(cell_fg)
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.hex_offset_input.update(cx, |i, cx| {
-                                        i.set_value(format!("0x{abs_off:X}"), cx)
-                                    });
-                                }))
-                                .child(format!("{b:02X}")),
-                        );
-
-                        ascii_cells = ascii_cells.child(
-                            div()
-                                .w(px(8.0))
-                                .rounded(px(2.0))
-                                .bg(cell_bg)
-                                .text_color(ascii_fg)
-                                .child(ascii_ch),
-                        );
-                    } else {
-                        hex_cells = hex_cells.child(
-                            div()
-                                .px(px(2.0))
-                                .text_color(theme.text_muted.opacity(0.25))
-                                .child("  "),
-                        );
-                        ascii_cells = ascii_cells.child(div().w(px(8.0)));
-                    }
-                }
-
-                rows_col = rows_col.child(
-                    div()
-                        .id(("cem-hex-row", row_off as u64))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .w_full()
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .font(mono_font())
-                        .text_size(px(11.0))
-                        .line_height(px(15.5))
-                        .whitespace_nowrap()
-                        .hover(move |s| s.bg(hover_bg))
-                        .child(
-                            div()
-                                .id(("cem-hex-off", row_off as u64))
-                                .w(px(76.0))
-                                .flex_shrink_0()
-                                .text_color(theme.accent)
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.hex_offset_input.update(cx, |i, cx| {
-                                        i.set_value(format!("0x{row_off:X}"), cx)
-                                    });
-                                }))
-                                .child(format!("0x{row_off:08X}")),
-                        )
-                        .child(hex_cells)
-                        .child(ascii_cells),
-                );
-            }
-        }
+                                .id(("cem-hex-row", row_off as u64))
+                                .h(px(21.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .font(mono_font())
+                                .text_size(px(11.0))
+                                .line_height(px(15.5))
+                                .whitespace_nowrap()
+                                .hover(move |s| s.bg(hover_bg))
+                                .child(
+                                    div()
+                                        .id(("cem-hex-off", row_off as u64))
+                                        .w(px(76.0))
+                                        .flex_shrink_0()
+                                        .text_color(theme.accent)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.hex_offset_input.update(cx, |i, cx| {
+                                                i.set_value(format!("0x{row_off:X}"), cx)
+                                            });
+                                        }))
+                                        .child(format!("0x{row_off:08X}")),
+                                )
+                                .child(hex_cells)
+                                .child(ascii_cells)
+                                .test_support()
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(&self.hex_scroll_handle)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .into_any_element()
+        };
 
         // Bottom Patch Bar
         let chunk_id = chunk.id;
@@ -6537,7 +6457,15 @@ impl ChunkEditorModalView {
             .flex_1()
             .min_h_0()
             .child(search_bar)
-            .child(paging_bar)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_secondary)
+                    .child(match lang {
+                        Lang::Zh => format!("{total} 字节 · {row_count} 行 · 每行 16 字节"),
+                        Lang::En => format!("{total} bytes · {row_count} rows · 16 bytes per row"),
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -6551,17 +6479,7 @@ impl ChunkEditorModalView {
                     .border_color(theme.border_subtle)
                     .overflow_hidden()
                     .child(header_ruler)
-                    .child(
-                        div()
-                            .id("cem-hex-table-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.hex_scroll_handle)
-                            .p(px(4.0))
-                            .child(rows_col),
-                    ),
+                    .child(rows),
             )
             .child(patch_bar)
     }
@@ -6580,19 +6498,34 @@ impl Render for ChunkEditorModalView {
             let Some(chunk_idx) = tab.doc.chunk_index_by_id(modal.chunk_id) else {
                 return div().into_any_element();
             };
-            let chunk = tab.doc.chunks[chunk_idx].clone();
+            let key = (tab.id, tab.content_revision);
+            if self
+                .snapshot
+                .as_ref()
+                .is_none_or(|(cached, _)| *cached != key)
+            {
+                self.snapshot = Some((key, Rc::new(tab.doc.clone())));
+                self.hex_search = HexSearch::default();
+            }
+            let doc = self.snapshot.as_ref().unwrap().1.clone();
             let offsets = tab.doc.current_chunk_offsets();
             let chunk_offset = offsets.get(chunk_idx).copied().unwrap_or(8);
-            let palette_indices = tab
-                .mod_decode
-                .as_ref()
-                .and_then(|d| d.palette_indices.clone());
+            let palette_indices = if modal.tab == ChunkEditorModalTab::Structured
+                && matches!(
+                    doc.chunks[chunk_idx].chunk_type,
+                    ChunkType::PLTE | ChunkType::TRNS
+                ) {
+                tab.mod_decode
+                    .as_ref()
+                    .and_then(|d| d.palette_indices.clone())
+            } else {
+                None
+            };
             (
                 store.prefs.theme_colors(),
                 store.prefs.lang,
                 tab.id,
-                tab.doc.clone(),
-                chunk,
+                doc,
                 chunk_idx,
                 tab.doc.chunks.len(),
                 chunk_offset,
@@ -6607,7 +6540,6 @@ impl Render for ChunkEditorModalView {
             lang,
             tab_id,
             doc,
-            chunk,
             chunk_idx,
             total_chunks,
             chunk_offset,
@@ -6616,7 +6548,16 @@ impl Render for ChunkEditorModalView {
             modal,
         ) = snap;
 
-        self.sync_inputs_for_chunk(tab_id, &doc, &chunk, &modal.hex_search_query, theme, cx);
+        let chunk = &doc.chunks[chunk_idx];
+        self.sync_inputs_for_chunk(
+            tab_id,
+            &doc,
+            chunk,
+            &modal.hex_search_query,
+            window,
+            theme,
+            cx,
+        );
 
         let viewport_h = f32::from(window.viewport_size().height);
         let modal_h = if viewport_h > 0.0 {
@@ -6627,7 +6568,7 @@ impl Render for ChunkEditorModalView {
 
         let header = self.render_modal_header(
             &doc,
-            &chunk,
+            chunk,
             chunk_idx,
             total_chunks,
             chunk_offset,
@@ -6647,8 +6588,9 @@ impl Render for ChunkEditorModalView {
                 .track_scroll(&self.body_scroll_handle)
                 .p(px(18.0))
                 .child(self.render_structured_body(
+                    modal_h,
                     &doc,
-                    &chunk,
+                    chunk,
                     palette_indices.as_deref(),
                     safety_mode,
                     lang,
@@ -6664,8 +6606,9 @@ impl Render for ChunkEditorModalView {
                 .w_full()
                 .p(px(16.0))
                 .child(self.render_hex_body(
-                    &chunk,
-                    modal.hex_page_offset,
+                    doc.clone(),
+                    chunk_idx,
+                    modal.hex_offset,
                     &modal.hex_search_query,
                     lang,
                     &theme,
@@ -6710,7 +6653,7 @@ impl Render for ChunkEditorModalView {
                     this.close_modal(cx);
                 }),
             )
-            .child(modal_card)
+            .child(modal_card.test_support())
             .into_any_element()
     }
 }
@@ -6749,6 +6692,19 @@ mod tests {
 
         // Empty query returns empty
         assert!(find_hex_or_ascii_matches(data, "   ").is_empty());
+    }
+
+    #[test]
+    fn hex_search_caches_hits_and_preserves_overlaps() {
+        let mut doc = PngDocument::new_empty();
+        let chunk = metadata::make_text_chunk(&mut doc, "k", "aaaa");
+        let mut cache = HexSearch::default();
+        let hits = cache.get(&chunk, "aa");
+        assert_eq!(&*hits, &[(2, 2), (3, 2), (4, 2)]);
+        assert!(Rc::ptr_eq(&hits, &cache.get(&chunk, "aa")));
+        assert!(!Rc::ptr_eq(&hits, &cache.get(&chunk, "0x61")));
+        let next = metadata::make_text_chunk(&mut doc, "k", "xyz");
+        assert!(cache.get(&next, "0x61").is_empty());
     }
 
     #[test]
@@ -6793,27 +6749,32 @@ mod tests {
     }
 
     #[test]
-    fn multiline_text_split_and_join_preserves_empty_lines_and_normalizes_crlf() {
-        let raw = "first line\r\n\r\nthird line\rfourth line\n";
-        let lines = split_multiline_text(raw);
-        assert_eq!(
-            lines,
-            vec![
-                "first line".to_string(),
-                "".to_string(),
-                "third line".to_string(),
-                "fourth line".to_string(),
-                "".to_string(),
-            ]
-        );
-        assert_eq!(
-            join_multiline_text(&lines),
-            "first line\n\nthird line\nfourth line\n"
-        );
+    fn dimensions_must_be_positive_png_integers() {
+        for v in ["0", "-1", "2147483648", "0x10", "", "6.2"] {
+            assert!(parse_dimension(v).is_none());
+        }
+        assert!(parse_dimension("2147483647").is_some());
+        assert!(parse_dimension("1").is_some());
+    }
 
-        let empty = split_multiline_text("");
-        assert_eq!(empty, vec!["".to_string()]);
-        assert_eq!(join_multiline_text(&empty), "");
+    #[test]
+    fn editor_normalizes_line_endings_and_preserves_blank_lines() {
+        assert_eq!(
+            normalized_text("first\r\n\r\nthird\rfourth\n"),
+            "first\n\nthird\nfourth\n"
+        );
+        assert_eq!(normalized_text(""), "");
+    }
+
+    #[test]
+    fn json_formatting_preserves_original_tokens_and_is_idempotent() {
+        let raw = r#"{"z":[[],{"v":"a \" b"}],"a":1.230e+2,"a":9999999999999999999999999}"#;
+        let pretty = format_json(raw).unwrap();
+        assert!(pretty.starts_with("{\n  \"z\": [\n    [],"));
+        assert!(pretty.contains(r#""a": 1.230e+2"#));
+        assert!(pretty.contains(r#""a": 9999999999999999999999999"#));
+        assert_eq!(format_json(&pretty).unwrap(), pretty);
+        assert!(format_json("{bad").is_err());
     }
 
     #[test]

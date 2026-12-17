@@ -72,8 +72,9 @@ pub use decoder::{
     RawDecodedImage,
 };
 pub use forensics::{
-    render_stego_spotlight_overlay, run_deep_search, run_image_deep_search, DeepSearchCategory,
-    DeepSearchFinding, DeepSearchReport, DeepSearchTarget, PixelStegoLocation, StegoBitSample,
+    render_stego_spotlight_overlay, run_deep_search, run_image_deep_search,
+    run_image_deep_search_with_passphrase, DeepSearchCategory, DeepSearchFinding,
+    DeepSearchReport, DeepSearchTarget, PixelStegoLocation, StegoBitSample,
     StegoOverlayVisualMode, StegoProofStep,
 };
 pub use parser::compute_crc;

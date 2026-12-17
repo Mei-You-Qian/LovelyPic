@@ -8,6 +8,7 @@ pub mod settings_modal;
 pub mod similarity_modal;
 pub mod topbar;
 pub mod welcome;
+pub mod workspace;
 
 pub use authenticity_modal::AuthenticityModalView;
 pub use chunk_editor_modal::ChunkEditorModalView;

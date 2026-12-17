@@ -30,7 +30,8 @@ use crate::i18n::{Lang, tr};
 use crate::onnx_ai::{self, AiModelPreset, DownloadStage};
 use crate::theme::{ThemeColors, ThemeMode};
 use crate::updater::{
-    PersistedSettings, ReleaseInfo, load_persisted_settings, save_persisted_settings,
+    DockPreferences, PersistedSettings, ReleaseInfo, load_persisted_settings,
+    save_persisted_settings,
 };
 
 /// Top-level studio mode: beginner-friendly Easy Studio vs. deep Expert Lab.
@@ -420,6 +421,25 @@ pub enum PendingAppAction {
     PickCustomOnnxModel,
     RunMultiModelEnsemble,
     DownloadRecommendedEnsembleBundle,
+    #[cfg(feature = "workstation")]
+    PushDeepSearchFindingToWorkstation {
+        finding_id: u64,
+    },
+    #[cfg(feature = "workstation")]
+    PushFlagToWorkstation {
+        flag: String,
+        note: Option<String>,
+        chunk_index: Option<u32>,
+    },
+    #[cfg(feature = "workstation")]
+    PushQrToWorkstation {
+        text: Option<String>,
+        hex: String,
+        method: String,
+        decoder: String,
+    },
+    #[cfg(feature = "workstation")]
+    PushAuthenticityToWorkstation,
 }
 
 /// Active editor tab inside the Dedicated Chunk Editor Modal.
@@ -436,7 +456,7 @@ pub enum ChunkEditorModalTab {
 pub struct ChunkEditorModalState {
     pub chunk_id: ChunkId,
     pub tab: ChunkEditorModalTab,
-    pub hex_page_offset: usize,
+    pub hex_offset: usize,
     pub hex_search_query: String,
 }
 
@@ -1778,6 +1798,8 @@ impl AiModelDownloadState {
 #[derive(Debug, Clone)]
 pub struct GlobalUiPrefs {
     pub theme_mode: ThemeMode,
+    pub drawer_width: Option<u16>,
+    pub dock: DockPreferences,
     /// Smoothly animated theme interpolation value (`0.0` = Light, `1.0` = Dark).
     pub theme_progress: f32,
     pub lang: Lang,
@@ -1833,6 +1855,8 @@ impl Default for GlobalUiPrefs {
     fn default() -> Self {
         Self {
             theme_mode: ThemeMode::Light,
+            drawer_width: None,
+            dock: DockPreferences::default(),
             theme_progress: 0.0,
             lang: Lang::Zh,
             workspace_mode: WorkspaceMode::Expert,
@@ -1906,6 +1930,8 @@ impl GlobalUiPrefs {
     /// Hydrates UI preferences from a `PersistedSettings` snapshot, snapping `theme_progress`
     /// cleanly to `0.0` (Light) or `1.0` (Dark).
     pub fn apply_persisted_settings(&mut self, persisted: &PersistedSettings) {
+        self.drawer_width = persisted.drawer_width;
+        self.dock = persisted.dock.clone();
         let mode = match persisted.theme.trim().to_ascii_lowercase().as_str() {
             "dark" => ThemeMode::Dark,
             _ => ThemeMode::Light,
@@ -1959,6 +1985,8 @@ impl GlobalUiPrefs {
     /// Exports current persistable UI preferences into a `PersistedSettings` struct for JSON storage.
     pub fn to_persisted_settings(&self) -> PersistedSettings {
         PersistedSettings {
+            drawer_width: self.drawer_width,
+            dock: self.dock.clone(),
             theme: match self.theme_mode {
                 ThemeMode::Light => "light".to_string(),
                 ThemeMode::Dark => "dark".to_string(),
@@ -2433,13 +2461,13 @@ impl AppStore {
         self.prefs.chunk_editor_modal = Some(ChunkEditorModalState {
             chunk_id,
             tab,
-            hex_page_offset: 0,
+            hex_offset: 0,
             hex_search_query: String::new(),
         });
     }
 
     /// Resolves `chunk_index` in the active tab and opens the Dedicated Chunk Editor Modal
-    /// directly on `ChunkEditorModalTab::Hex` at the 512-byte (16-byte aligned) page containing
+    /// directly on `ChunkEditorModalTab::Hex` at the byte indicated by
     /// `byte_offset_in_chunk`.
     #[allow(dead_code)]
     pub fn open_chunk_hex_at(&mut self, chunk_index: usize, byte_offset_in_chunk: usize) {
@@ -2450,7 +2478,6 @@ impl AppStore {
         else {
             return;
         };
-        let page_offset = (byte_offset_in_chunk / 512) * 512;
         self.prefs.settings_open = false;
         self.prefs.scanline_modal_open = false;
         self.prefs.similarity_modal_open = false;
@@ -2462,13 +2489,13 @@ impl AppStore {
         self.prefs.chunk_editor_modal = Some(ChunkEditorModalState {
             chunk_id,
             tab: ChunkEditorModalTab::Hex,
-            hex_page_offset: page_offset,
+            hex_offset: byte_offset_in_chunk,
             hex_search_query: String::new(),
         });
     }
 
     /// Steps the Dedicated Chunk Editor Modal to the previous or next chunk in the active tab,
-    /// keeping the modal open, syncing `selected_chunk_id`, and resetting `hex_page_offset = 0`.
+    /// keeping the modal open, syncing `selected_chunk_id`, and resetting `hex_offset = 0`.
     #[allow(dead_code)]
     pub fn step_chunk_editor_modal(&mut self, delta: isize) {
         let Some(current_id) = self.prefs.chunk_editor_modal.as_ref().map(|m| m.chunk_id) else {
@@ -2498,7 +2525,7 @@ impl AppStore {
         }
         if let Some(modal) = self.prefs.chunk_editor_modal.as_mut() {
             modal.chunk_id = next_id;
-            modal.hex_page_offset = 0;
+            modal.hex_offset = 0;
         }
     }
 
@@ -5110,15 +5137,15 @@ mod tests {
             Some(ChunkEditorModalState {
                 chunk_id: chunk0,
                 tab: ChunkEditorModalTab::Structured,
-                hex_page_offset: 0,
+                hex_offset: 0,
                 hex_search_query: String::new(),
             })
         );
 
-        // open_chunk_hex_at resolves chunk_index & aligns 512-byte page offset
+        // open_chunk_hex_at resolves the chunk and retains the exact byte offset.
         store.prefs.settings_open = true;
         store.prefs.scanline_modal_open = true;
-        store.open_chunk_hex_at(1, 1040); // 1040 / 512 == 2 -> 1024
+        store.open_chunk_hex_at(1, 1040);
         assert!(!store.prefs.settings_open);
         assert!(!store.prefs.scanline_modal_open);
         assert_eq!(store.active_tab().unwrap().selected_chunk_id, Some(chunk1));
@@ -5127,16 +5154,20 @@ mod tests {
             Some(ChunkEditorModalState {
                 chunk_id: chunk1,
                 tab: ChunkEditorModalTab::Hex,
-                hex_page_offset: 1024,
+                hex_offset: 1040,
                 hex_search_query: String::new(),
             })
         );
 
-        // step_chunk_editor_modal advances chunk, keeps modal open, resets hex_page_offset = 0
+        // step_chunk_editor_modal advances chunk, keeps modal open, resets hex_offset = 0
         store.step_chunk_editor_modal(1);
         assert_eq!(store.active_tab().unwrap().selected_chunk_id, Some(chunk2));
         assert_eq!(
-            store.prefs.chunk_editor_modal.as_ref().map(|m| (m.chunk_id, m.hex_page_offset, m.tab)),
+            store
+                .prefs
+                .chunk_editor_modal
+                .as_ref()
+                .map(|m| (m.chunk_id, m.hex_offset, m.tab)),
             Some((chunk2, 0, ChunkEditorModalTab::Hex))
         );
 
@@ -5183,6 +5214,8 @@ mod tests {
 
         let persisted = PersistedSettings {
             theme: "dark".to_string(),
+            drawer_width: Some(385),
+            dock: DockPreferences::default(),
             lang: "en".to_string(),
             safety_mode: "free".to_string(),
             auto_check_updates: false,

@@ -5,6 +5,8 @@ use crate::ai_detect::ImageSourceFormat;
 use crate::authenticity_container::{detect_format_magic, DetectedFileFormat};
 
 mod formats;
+mod jpeg;
+mod steghide;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +24,17 @@ pub fn run_image_deep_search(
     bytes: &[u8],
     pixels: &RgbaImageBuffer,
 ) -> DeepSearchReport {
+    run_image_deep_search_with_passphrase(format, bytes, pixels, "")
+}
+
+/// Check the steghide header with one known passphrase. The passphrase and
+/// any payload stay out of the report. Other probes are independent of it.
+pub fn run_image_deep_search_with_passphrase(
+    format: ImageSourceFormat,
+    bytes: &[u8],
+    pixels: &RgbaImageBuffer,
+    steghide_passphrase: &str,
+) -> DeepSearchReport {
     use ImageSourceFormat::*;
     if format == Png {
         if let Ok(doc) = PngDocument::from_bytes(bytes) {
@@ -32,9 +45,11 @@ pub fn run_image_deep_search(
     let mut scan = Scan::default();
     let (valid, mut zh, mut en) = match format {
         Jpeg => (
-            formats::jpeg(bytes, &mut scan),
-            "JPEG APP/COM 段和 EOI 后数据".to_owned(),
-            "JPEG APP/COM segments and data after EOI".to_owned(),
+            formats::jpeg(bytes, &mut scan).map(|header| {
+                header.inspect(bytes, pixels, steghide_passphrase, &mut scan);
+            }),
+            "JPEG APP/COM 段、EOI 后数据和 F5 编码器特征".to_owned(),
+            "JPEG APP/COM segments, data after EOI and F5 encoder signatures".to_owned(),
         ),
         Webp => (
             formats::webp(bytes, &mut scan),
@@ -42,7 +57,7 @@ pub fn run_image_deep_search(
             "WebP RIFF extensions and trailer".to_owned(),
         ),
         Bmp => (
-            formats::bmp(bytes, &mut scan),
+            formats::bmp(bytes, &mut scan, steghide_passphrase),
             "BMP 像素前间隙、行填充和尾部".to_owned(),
             "BMP pre-pixel gap, row padding and trailer".to_owned(),
         ),
@@ -62,6 +77,35 @@ pub fn run_image_deep_search(
     if valid.is_none() {
         zh.push_str("（容器缺损或结构不支持，仅检查可读部分）");
         en.push_str(" (partial or unsupported container)");
+    }
+    if format == Jpeg {
+        if scan.f5_calibrated {
+            zh.push_str(" · F5 量化 DCT 系数收缩统计");
+            en.push_str(" · F5 quantized DCT shrinkage statistics");
+        } else {
+            zh.push_str(" · F5 系数统计不可用（样本不足或编码不支持）");
+            en.push_str(
+                " · F5 statistics unavailable (insufficient samples or unsupported encoding)",
+            );
+        }
+    }
+    if matches!(format, Jpeg | Bmp) {
+        let (label_zh, label_en) = match (scan.steghide_checked, steghide_passphrase.is_empty()) {
+            (true, true) => (
+                " · steghide 数据头（仅空口令）",
+                " · steghide header (empty passphrase only)",
+            ),
+            (true, false) => (
+                " · steghide 数据头（指定口令）",
+                " · steghide header (supplied passphrase)",
+            ),
+            (false, _) => (
+                " · 未检查 steghide（格式、大小或数据不支持）",
+                " · steghide skipped (unsupported format, size or data)",
+            ),
+        };
+        zh.push_str(label_zh);
+        en.push_str(label_en);
     }
     if scan.limited {
         zh.push_str("（达到扫描或导出上限）");
@@ -123,9 +167,31 @@ struct Scan {
     exported: usize,
     findings: Vec<DeepSearchFinding>,
     limited: bool,
+    steghide_checked: bool,
+    f5_calibrated: bool,
 }
 
 impl Scan {
+    // Give tool evidence priority over ordinary comments if the container
+    // result budget is already full. Never attach a fabricated payload.
+    fn add_tool_finding(&mut self, finding: DeepSearchFinding) {
+        if self.findings.len() == MAX_FINDINGS {
+            self.limited = true;
+            if let Some((i, weakest)) = self
+                .findings
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a.confidence.total_cmp(&b.confidence))
+            {
+                if weakest.confidence < finding.confidence {
+                    self.findings[i] = finding;
+                }
+            }
+        } else {
+            self.findings.push(finding);
+        }
+    }
+
     fn trailer(&mut self, source: &str, bytes: &[u8], end: usize) {
         if let Some(tail) = bytes.get(end..) {
             self.record(Kind::Trailer, source, end, tail);

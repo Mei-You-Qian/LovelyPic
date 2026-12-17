@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
+use gpui::TestSupportExt as _;
 use gpui::prelude::*;
 use gpui::{
     Bounds, BoxShadow, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
@@ -104,9 +105,10 @@ fn sanitize_inserted_text(text: &str, multiline: bool) -> String {
     out
 }
 
-/// Rock-solid GPUI 0.2.2 Bento text input with full UTF-8 / Windows Chinese IME support,
+/// Bento text input with UTF-8 and Windows Chinese IME support,
 /// cursor navigation, Select All / Copy / Cut / Paste, and single-line or multiline modes.
 pub struct BentoTextInput {
+    validation: Option<Validation>,
     focus_handle: FocusHandle,
     value: String,
     cursor: usize,
@@ -116,7 +118,14 @@ pub struct BentoTextInput {
     label: Option<SharedString>,
     multiline: bool,
     monospace: bool,
+    masked: bool,
     theme: ThemeColors,
+}
+
+struct Validation {
+    accepts: Box<dyn Fn(&str) -> bool>,
+    zh: &'static str,
+    en: &'static str,
 }
 
 impl EventEmitter<TextInputEvent> for BentoTextInput {}
@@ -124,6 +133,7 @@ impl EventEmitter<TextInputEvent> for BentoTextInput {}
 impl BentoTextInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            validation: None,
             focus_handle: cx.focus_handle(),
             value: String::new(),
             cursor: 0,
@@ -133,8 +143,32 @@ impl BentoTextInput {
             label: None,
             multiline: false,
             monospace: false,
+            masked: false,
             theme: ThemeColors::light(),
         }
+    }
+
+    pub fn with_validation(
+        mut self,
+        accepts: impl Fn(&str) -> bool + 'static,
+        zh: &'static str,
+        en: &'static str,
+    ) -> Self {
+        self.set_validation(accepts, zh, en);
+        self
+    }
+
+    pub fn set_validation(
+        &mut self,
+        accepts: impl Fn(&str) -> bool + 'static,
+        zh: &'static str,
+        en: &'static str,
+    ) {
+        self.validation = Some(Validation {
+            accepts: Box::new(accepts),
+            zh,
+            en,
+        });
     }
 
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
@@ -163,6 +197,20 @@ impl BentoTextInput {
     pub fn with_monospace(mut self, monospace: bool) -> Self {
         self.monospace = monospace;
         self
+    }
+
+    /// Keep the entered value out of rendered text, events and clipboard copies.
+    pub fn with_masked_value(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    fn display_text(&self, text: &str) -> String {
+        if self.masked {
+            "•".repeat(text.chars().count())
+        } else {
+            text.to_owned()
+        }
     }
 
     pub fn with_theme(mut self, theme: ThemeColors) -> Self {
@@ -208,11 +256,11 @@ impl BentoTextInput {
     }
 
     fn emit_change(&self, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(TextInputEvent::Changed(self.value.clone()));
+        cx.emit(TextInputEvent::Changed(self.display_text(&self.value)));
     }
 
     fn emit_submit(&self, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(TextInputEvent::Submitted(self.value.clone()));
+        cx.emit(TextInputEvent::Submitted(self.display_text(&self.value)));
     }
 
     fn active_selection_bytes(&self) -> Range<usize> {
@@ -257,7 +305,7 @@ impl BentoTextInput {
         let mods = ev.keystroke.modifiers;
 
         // Shortcut combinations (Ctrl on Windows, Cmd on macOS)
-        if mods.secondary() && !mods.alt {
+        if mods.secondary(cx) && !mods.alt {
             match key {
                 "a" => {
                     self.marked_range = None;
@@ -265,6 +313,10 @@ impl BentoTextInput {
                     self.cursor = self.value.len();
                     cx.stop_propagation();
                     cx.notify();
+                    return;
+                }
+                "c" | "x" if self.masked => {
+                    cx.stop_propagation();
                     return;
                 }
                 "c" => {
@@ -418,7 +470,7 @@ impl EntityInputHandler for BentoTextInput {
         *adjusted_range = Some(
             byte_offset_to_utf16(&self.value, start)..byte_offset_to_utf16(&self.value, end),
         );
-        Some(self.value[start..end].to_string())
+        Some(self.display_text(&self.value[start..end]))
     }
 
     fn selected_text_range(
@@ -595,9 +647,9 @@ impl Render for BentoTextInput {
                         .rounded(px(4.0))
                         .bg(theme.accent_soft)
                         .text_color(theme.text_primary)
-                        .child(self.value.clone()),
+                        .child(self.display_text(&self.value)),
                 )
-        } else if self.multiline {
+        } else if self.multiline && !self.masked {
             let mut lines_col = div().flex().flex_col().gap(px(2.0)).w_full();
             let mut offset = 0usize;
             let raw_lines: Vec<&str> = self.value.split('\n').collect();
@@ -635,8 +687,8 @@ impl Render for BentoTextInput {
             }
             lines_col
         } else if is_focused {
-            let before = self.value[..cursor].to_string();
-            let after = self.value[cursor..].to_string();
+            let before = self.display_text(&self.value[..cursor]);
+            let after = self.display_text(&self.value[cursor..]);
             div()
                 .flex()
                 .items_center()
@@ -650,21 +702,51 @@ impl Render for BentoTextInput {
             div()
                 .w_full()
                 .truncate()
-                .child(self.value.clone())
+                .child(self.display_text(&self.value))
         };
 
-        let border_col = if is_focused {
+        let error = self
+            .validation
+            .as_ref()
+            .filter(|_| self.marked_range.is_none() && (is_focused || !self.value.is_empty()))
+            .filter(|rule| !(rule.accepts)(self.value.trim()))
+            .map(|rule| {
+                if gpui::component::locale().starts_with("zh") {
+                    rule.zh
+                } else {
+                    rule.en
+                }
+            });
+        let border_col = if error.is_some() {
+            theme.danger
+        } else if is_focused {
             theme.accent
         } else {
             theme.border
         };
-        let hover_border = if is_focused {
+        let hover_border = if error.is_some() {
+            theme.danger
+        } else if is_focused {
             theme.accent
         } else {
             theme.border_strong
         };
 
         let mut field = div()
+            .id("bento-input")
+            .role(if self.masked {
+                gpui::Role::PasswordInput
+            } else {
+                gpui::Role::TextInput
+            })
+            .aria_label(
+                self.label
+                    .clone()
+                    .unwrap_or_else(|| self.placeholder.clone()),
+            )
+            .aria_placeholder(self.placeholder.clone())
+            .when_some(error, |el, hint| el.aria_description(hint))
+            .when(!self.masked, |el| el.aria_value(self.value.clone()))
             .relative()
             .w_full()
             .px(px(11.0))
@@ -678,13 +760,14 @@ impl Render for BentoTextInput {
             .text_sm()
             .text_color(theme.text_primary)
             .cursor_text()
+            .test_support()
             .track_focus(&self.focus_handle)
             .hover(move |s| s.border_color(hover_border))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev, window, cx| {
                     mark_active_text_input(&this.focus_handle);
-                    window.focus(&this.focus_handle);
+                    window.focus(&this.focus_handle, cx);
                     this.selected_all = false;
                     this.cursor = this.value.len();
                     cx.notify();
@@ -714,6 +797,7 @@ impl Render for BentoTextInput {
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(0.0),
                 spread_radius: px(2.5),
+                inset: false,
             }]);
         }
 
@@ -732,5 +816,18 @@ impl Render for BentoTextInput {
                 )
             })
             .child(field)
+            .when_some(error, |el, hint| {
+                el.child(
+                    div()
+                        .id("bento-error")
+                        .role(gpui::Role::Alert)
+                        .aria_label(hint)
+                        .text_size(px(10.5))
+                        .line_height(px(13.))
+                        .text_color(theme.danger)
+                        .child(hint)
+                        .test_support(),
+                )
+            })
     }
 }

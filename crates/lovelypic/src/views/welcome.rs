@@ -1,5 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
+use gpui::TestSupportExt as _;
 use gpui::prelude::*;
 use gpui::{
     Context, Div, ExternalPaths, Hsla, ObjectFit, RenderImage, SharedString, Stateful, Window, div,
@@ -340,6 +341,7 @@ fn render_sample_card(
                         .child(icon(IconName::ChevronRight, 12.0, accent_color)),
                 ),
         )
+        .test_support()
 }
 
 /// Renders the V2 Calm Full-Stage Welcome & Built-in Sample Gallery inside the right workspace stage,

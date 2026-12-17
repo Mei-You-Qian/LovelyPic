@@ -1,7 +1,9 @@
+use crate::components::evidence_text;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui::TestSupportExt as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, DragMoveEvent, ElementId, Entity, FontWeight, Hsla,
@@ -655,7 +657,13 @@ impl EasyModeView {
             (
                 s.prefs.theme_colors(),
                 s.prefs.lang,
-                s.prefs.active_rail_tab,
+                if s.prefs.dock.enabled
+                    && ToolRailTab::ANALYSIS_TABS.contains(&s.prefs.active_rail_tab)
+                {
+                    self.last_rail_tab.unwrap_or(ToolRailTab::Blocks)
+                } else {
+                    s.prefs.active_rail_tab
+                },
                 key,
             )
         };
@@ -1021,6 +1029,7 @@ impl EasyModeView {
                     .size(px(26.0))
                     .rounded(px(7.0))
                     .flex_shrink_0()
+                    .when(self.store.read(cx).prefs.dock.enabled, |el| el.hidden())
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1831,7 +1840,7 @@ impl EasyModeView {
                 .spawn(async move { std::fs::write(&path, &bytes) })
                 .await;
 
-            let _ = store.update(cx, |store, cx| {
+            store.update(cx, |store, cx| {
                 let lang = store.prefs.lang;
                 match write_res {
                     Ok(()) => {
@@ -2301,7 +2310,7 @@ impl EasyModeView {
                 .spawn(async move { std::fs::read(&path) })
                 .await;
 
-            let _ = store.update(cx, |store, cx| {
+            store.update(cx, |store, cx| {
                 let lang = store.prefs.lang;
                 let bytes = match read_res {
                     Ok(b) => b,
@@ -2407,7 +2416,7 @@ impl EasyModeView {
                 .spawn(async move { std::fs::write(&path, &bytes) })
                 .await;
 
-            let _ = store.update(cx, |store, cx| {
+            store.update(cx, |store, cx| {
                 let lang = store.prefs.lang;
                 match write_res {
                     Ok(()) => {
@@ -3517,7 +3526,7 @@ impl EasyModeView {
                         )
                         .child(crc_dot)
                         .child(mute_btn)
-                        .child(edit_btn);
+                        .child(edit_btn.test_support());
 
                     let block_row = div()
                         .id(("v2-block-row", chunk_id.0))
@@ -6032,7 +6041,7 @@ impl EasyModeView {
             .child(stat_row)
             .child(bar)
             .child(legend)
-            .child(scanline_link)
+            .child(scanline_link.test_support())
             .child(toggles)
             .when_some(last_opt_banner, |el, b| el.child(b))
             .child(cta)
@@ -6837,7 +6846,7 @@ impl EasyModeView {
                                     .truncate()
                                     .min_w_0()
                                     .flex_1()
-                                    .child(summary_txt),
+                                    .child(evidence_text(("privacy", ix), summary_txt, theme)),
                             ),
                     )
                     .child(
@@ -7054,7 +7063,7 @@ impl EasyModeView {
             .or_else(|| ai.comfy_prompt_json.clone());
 
         let comfy_block = comfy_json.map(|full_json| {
-            let preview_snippet = truncate_text(&full_json, 1200);
+            let preview_snippet = truncate_text(&full_json, 65536);
             let copy_json = full_json.clone();
             div()
                 .flex()
@@ -7132,7 +7141,7 @@ impl EasyModeView {
                             .text_size(px(10.5))
                             .line_height(px(15.0))
                             .text_color(theme.text_secondary)
-                            .child(preview_snippet),
+                            .child(evidence_text("comfy-preview", preview_snippet, theme)),
                     )
                 })
         });
@@ -7296,7 +7305,7 @@ impl Render for EasyModeView {
             (
                 s.prefs.theme_colors(),
                 s.prefs.lang,
-                s.prefs.active_rail_tab,
+                self.last_rail_tab.unwrap_or(ToolRailTab::Blocks),
             )
         };
 

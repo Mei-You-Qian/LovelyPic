@@ -83,11 +83,8 @@ fn embed_windows_icon() {
     let patch = env::var("CARGO_PKG_VERSION_PATCH").unwrap_or_else(|_| "0".to_string());
     let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
 
-    // IMPORTANT:
-    // 1. Resource ID `1` is used both by Windows Explorer (lowest numeric icon ID) AND by
-    //    `gpui 0.2.2`'s `load_icon()` (`LoadImageW(module, PCWSTR(1 as _), IMAGE_ICON, ...)`).
-    // 2. Intentionally do NOT embed `RT_MANIFEST` here because `gpui 0.2.2` already embeds
-    //    `1 RT_MANIFEST` via its `windows-manifest` feature; adding another would cause CVT1100.
+    // Explorer and apply_windows_window_icon use icon resource ID 1.
+    // GPUI's windows-manifest feature already supplies RT_MANIFEST.
     let rc_content = format!(
         r#"1 ICON "{ico_rc_path}"
 

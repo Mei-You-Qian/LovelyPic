@@ -394,6 +394,9 @@ impl Worker {
             .arg(backend.label())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
+        if let Some(dir) = crate::data_paths::active_data_dir_override() {
+            cmd.env(crate::data_paths::ENV_DATA_DIR, dir);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

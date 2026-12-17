@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use gpui::TestSupportExt as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, BorderStyle, Bounds, ClickEvent, Context, Corners, Div, Edges, Hsla, MouseButton,
@@ -152,12 +153,8 @@ fn render_titlebar_glyph(kind: TitlebarGlyph) -> AnyElement {
 
 /// Renders the far-right Minimize, Maximize/Restore, and Close controls.
 ///
-/// On Windows (`gpui 0.2.2`), `WindowControlArea::Min|Max|Close` returns
-/// `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` in `WM_NCHITTEST` and GPUI's
-/// `handle_nc_mouse_up_msg` natively executes minimize, maximize/restore toggle
-/// (`SW_NORMAL` <-> `SW_MAXIMIZE`), and `WM_CLOSE` — plus enables Windows 11
-/// Snap Layouts on `HTMAXBUTTON`. We intentionally omit `.on_click` on Windows
-/// to avoid double-toggling Maximize.
+/// GPUI handles `WindowControlArea` buttons natively on Windows, including Snap
+/// Layouts. Adding a click handler there would toggle Maximize twice.
 fn render_window_controls(is_maximized: bool, theme: &ThemeColors) -> Div {
     let hover_bg = theme.surface_hover;
     let active_bg = theme.surface_active;
@@ -268,9 +265,8 @@ pub(crate) const fn tab_format_badge_label(fmt: ImageSourceFormat) -> Option<&'s
 /// - Right: Quiet Open (`FolderOpen`), Primary Export/Save (`Download`), `中/EN`, `Sun`/`Moon`,
 ///   Hairline Divider, and Native GPU-Vector Windows Controls (`Min` / `Max-Restore` / `Close`).
 ///
-/// NOTE: `WindowControlArea::Drag` is placed ONLY on dedicated non-interactive sibling zones
-/// (never on the outer bar) because gpui 0.2.2 evaluates `window_control_hitboxes` in paint
-/// order — a parent `Drag` hitbox would swallow clicks and cross-tab drops on children.
+/// Limit `WindowControlArea::Drag` to non-interactive zones to keep tabs clickable
+/// and allow cross-tab drops.
 pub fn render_topbar(
     app: &LovelyPicApp,
     window: &mut Window,
@@ -352,13 +348,13 @@ pub fn render_topbar(
         .items_center()
         .gap(px(4.0))
         .min_w_0()
-        .flex_shrink()
+        .flex_shrink(1.0)
         .overflow_x_scroll()
         .track_scroll(&app.tab_scroll_handle)
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, window, _| {
-                window.focus(&this.focus_handle);
+            cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
             }),
         );
 
@@ -567,7 +563,7 @@ pub fn render_topbar(
                     )
             });
 
-        tab_strip = tab_strip.child(tab_pill);
+        tab_strip = tab_strip.child(tab_pill.test_support());
     }
 
     // Crisp `+` button opening Welcome Gallery (or opening file picker when no tabs exist)
@@ -617,8 +613,8 @@ pub fn render_topbar(
         .tooltip(move |_window, cx| build_studio_tooltip(add_tip.clone(), None, &tip_theme, cx))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, window, _| {
-                window.focus(&this.focus_handle);
+            cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
             }),
         )
         .on_click(cx.listener(|this, _, window, cx| {
@@ -649,7 +645,9 @@ pub fn render_topbar(
     if has_tab_items {
         left_zone = left_zone.child(tab_strip);
     }
-    left_zone = left_zone.child(add_tab_btn).child(center_drag_spacer);
+    left_zone = left_zone
+        .child(add_tab_btn.test_support())
+        .child(center_drag_spacer);
 
     // --- Right Zone: Quiet Open, Sky-Blue Export/Save, Compact Lang, Theme Toggle ---
     let open_group: SharedString = "topbar-open-group".into();
@@ -779,7 +777,8 @@ pub fn render_topbar(
         .on_click(cx.listener(|this, _, window, cx| {
             this.toggle_lang(window, cx);
         }))
-        .child(lang.short_code());
+        .child(lang.short_code())
+        .test_support();
 
     let (theme_icon, theme_tip_text) = match theme_mode {
         ThemeMode::Light => (
@@ -815,19 +814,96 @@ pub fn render_topbar(
         .child(
             icon(theme_icon, 15.0, theme.text_secondary)
                 .group_hover(theme_group, move |s| s.text_color(theme_hover_fg)),
-        );
+        )
+        .test_support();
 
-    let right_zone = div()
+    #[cfg(feature = "workstation")]
+    let ws_badge = crate::workstation::connected_badge_text(cx, lang).map(|label| {
+        let ws_tip: SharedString = tr(
+            lang,
+            "已连接至 Lovely 取证工作台（支持双向证据与主题同步）",
+            "Connected to Lovely Forensic Workstation (live evidence & theme sync)",
+        )
+        .into();
+        let ws_tip_theme = theme;
+        div()
+            .id("topbar-workstation-badge")
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(24.0))
+            .px(px(8.5))
+            .rounded(px(RADIUS_PILL))
+            .bg(theme.success_soft)
+            .border_1()
+            .border_color(theme.success.opacity(0.32))
+            .text_color(theme.success)
+            .font(ui_font_medium())
+            .text_size(px(11.0))
+            .whitespace_nowrap()
+            .flex_shrink_0()
+            .tooltip(move |_window, cx| {
+                build_studio_tooltip(ws_tip.clone(), None, &ws_tip_theme, cx)
+            })
+            .child(div().size(px(6.0)).rounded(px(RADIUS_PILL)).bg(theme.success))
+            .child(label)
+    });
+
+    #[allow(unused_mut)]
+    let mut right_zone = div()
         .flex()
         .items_center()
         .gap(px(5.0))
         .flex_shrink_0()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, window, _| {
-                window.focus(&this.focus_handle);
+            cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
             }),
-        )
+        );
+    #[cfg(feature = "workstation")]
+    if let Some(badge) = ws_badge {
+        right_zone = right_zone.child(badge);
+    }
+    let docked = store.prefs.dock.enabled;
+    let right_zone = right_zone
+        .when(has_tabs && !show_welcome, |bar| {
+            use crate::components::{ButtonVariant, compact_button};
+            bar.when(docked, |bar| {
+                bar.child(
+                    compact_button(
+                        "workspace-reset",
+                        tr(lang, "重置布局", "Reset layout"),
+                        ButtonVariant::Ghost,
+                        false,
+                        &theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(workspace) = &this.workspace {
+                            workspace.reset(window, cx);
+                        }
+                    }))
+                    .test_support(),
+                )
+            })
+            .child(
+                compact_button(
+                    "workspace-toggle",
+                    tr(lang, "专业布局", "Pro layout"),
+                    if docked {
+                        ButtonVariant::SoftAccent
+                    } else {
+                        ButtonVariant::Ghost
+                    },
+                    docked,
+                    &theme,
+                )
+                .role(gpui::Role::Button)
+                .aria_selected(docked)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_workspace(window, cx)))
+                .test_support(),
+            )
+        })
         .child(open_btn)
         .child(save_btn)
         .child(lang_btn)

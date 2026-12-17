@@ -10,13 +10,19 @@ homepage.workspace = true
 [features]
 default = ["wechat-qr"]
 wechat-qr = ["dep:tempfile", "dep:cc"]
+workstation = ["dep:lovely-ws-gpui", "dep:lovely-ws-proto"]
+ui-driver = ["gpui/driver"]
 
 [dependencies]
 async-channel = "2"
 bytemuck = "1"
 flate2 = "1"
-gpui = "0.2.2"
+# Use Kit's GPUI backend with LovelyPic's own widgets and embedded SVGs.
+gpui = { package = "gpui-kit", version = "1.0.0", default-features = false, features = ["gpui-pre", "x11", "tree-sitter", "assets"] }
 image = "0.25.1"
+memchr = "2"
+lovely-ws-gpui = { path = "vendor/lovely-ws-gpui", optional = true }
+lovely-ws-proto = { path = "vendor/lovely-ws-proto", optional = true }
 lovelypic-core = { path = "../lovelypic-core" }
 # The DirectML and CUDA 12 runtimes both expose ORT API 24. Newer CPU builds support it too.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24", "cuda", "directml"] }

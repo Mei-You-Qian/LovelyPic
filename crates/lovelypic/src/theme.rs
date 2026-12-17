@@ -383,6 +383,7 @@ impl ThemeColors {
             offset: point(px(0.0), px(1.0)),
             blur_radius: px(2.0),
             spread_radius: px(0.0),
+            inset: false,
         }]
     }
 
@@ -394,12 +395,14 @@ impl ThemeColors {
                 offset: point(px(0.0), px(8.0)),
                 blur_radius: px(24.0),
                 spread_radius: px(-4.0),
+                inset: false,
             },
             BoxShadow {
                 color: self.shadow_color,
                 offset: point(px(0.0), px(2.0)),
                 blur_radius: px(6.0),
                 spread_radius: px(0.0),
+                inset: false,
             },
         ]
     }

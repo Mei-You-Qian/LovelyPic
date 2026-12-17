@@ -134,12 +134,64 @@ fn no_overwrite_across_processes() {
 }
 
 #[test]
+fn scan_checks_original_jpeg_and_bmp_without_exposing_the_passphrase() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let c = Case::new();
+    let jpg =
+        include_bytes!("../../lovelypic-core/src/forensics/containers/testdata/steghide-known.jpg");
+    let bmp =
+        include_bytes!("../../lovelypic-core/src/forensics/containers/testdata/steghide-empty.bmp");
+    fs::write(c.0.join("photo.jpg"), jpg).unwrap();
+    fs::write(c.0.join("photo.bmp"), bmp).unwrap();
+    let batch = c.json(&["scan", "--en", "photo.bmp", "photo.jpg"]);
+    let data = &batch["images"][0]["hidden_data"];
+    assert_eq!(data["findings"][0]["category"], "Stego Tool Trace");
+    assert!(data["findings"][0]["headline"]
+        .as_str()
+        .unwrap()
+        .contains("steghide"));
+    let data = &batch["images"][1]["hidden_data"];
+    assert!(data["scanned"].as_str().unwrap().contains("F5"));
+    assert_eq!(data["finding_count"], 0);
+
+    let mut cmd = c.cmd(&["scan", "--steghide-stdin", "--extract", "out", "photo.jpg"]);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"\xef\xbb\xbffixture\r\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!result.to_string().contains("fixture"));
+    assert_eq!(
+        result["hidden_data"]["findings"][0]["category"],
+        "隐写工具线索"
+    );
+    assert!(result["extracted_files"].as_array().unwrap().is_empty());
+    assert!(!c.0.join("out").exists());
+}
+
+#[test]
 fn scan_and_planes() {
     let c = Case::new();
     let result = c.json(&["scan", "--en", "in.png"]);
     assert_eq!(result["width"], 16);
     assert_eq!(result["structure"]["chunks"][0]["type"], "IHDR");
     assert!(result["authenticity"]["risk_score"].is_number());
+    let expected_sha = lovelypic_core::hex_encode(&lovelypic_core::sha256(
+        &fs::read(c.0.join("in.png")).unwrap(),
+    ));
+    let actual_sha = result["sha256"].as_str().expect("scan output must include sha256");
+    assert_eq!(actual_sha.len(), 64);
+    assert_eq!(actual_sha, expected_sha);
     let files = c.json(&["planes", "in.png", "--out", "planes"]);
     assert_eq!(files["files"].as_array().unwrap().len(), 40);
     let red = image::open(c.0.join(files["files"][0].as_str().unwrap()))
@@ -233,4 +285,10 @@ fn deep_qr_and_finder_repair() {
     assert_eq!(decoded["images"][0]["codes"][0]["text"], "LOCAL");
     let repair = c.json(&["qr-repair", "broken.png", "--out", "restored.png"]);
     assert_eq!(repair["codes"][0]["text"], "LOCAL");
+    assert_eq!(repair["verified"], true);
+    assert_eq!(repair["version"], 1);
+    assert_eq!(repair["changed_modules"], 99);
+    let decoded = c.json(&["decode", "restored.png"]);
+    assert_eq!(decoded["images"][0]["codes"][0]["text"], "LOCAL");
+    c.reject(&["qr-repair", "broken.png", "--out", "broken.png"]);
 }

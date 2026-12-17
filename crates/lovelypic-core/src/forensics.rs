@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 mod containers;
-pub use containers::run_image_deep_search;
+pub use containers::{run_image_deep_search, run_image_deep_search_with_passphrase};
 
 /// Per-filter histogram over PNG scanlines (`0=None, 1=Sub, 2=Up, 3=Average, 4=Paeth`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -3673,6 +3673,7 @@ pub struct StegoProofStep {
 pub enum DeepSearchCategory {
     PixelBits,
     ContainerData,
+    StegoTool,
     ChunkSideChannel,
     UnusedIdatStream,
     IendTrailing,
@@ -3685,6 +3686,7 @@ impl DeepSearchCategory {
         match self {
             Self::PixelBits => "像素位隐写",
             Self::ContainerData => "容器附加数据",
+            Self::StegoTool => "隐写工具线索",
             Self::ChunkSideChannel => "块侧信道隐写",
             Self::UnusedIdatStream => "未使用 IDAT 隐藏流",
             Self::IendTrailing => "IEND 文件尾隐藏数据",
@@ -3697,6 +3699,7 @@ impl DeepSearchCategory {
         match self {
             Self::PixelBits => "Pixel Bit Stego",
             Self::ContainerData => "Container Data",
+            Self::StegoTool => "Stego Tool Trace",
             Self::ChunkSideChannel => "Chunk Side-Channel",
             Self::UnusedIdatStream => "Unused IDAT Stream",
             Self::IendTrailing => "IEND Trailing Data",

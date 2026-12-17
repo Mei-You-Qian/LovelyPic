@@ -5,11 +5,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::TestSupportExt as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AsyncApp, BorderStyle, Bounds, ContentMask, Context, Corners, Div, DragMoveEvent,
     Edges, EmptyView, Entity, ExternalPaths, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathBuilder, Pixels, Point, Render, RenderImage, ScrollHandle, ScrollWheelEvent,
+    MouseUpEvent, PathBuilder, Pixels, Point, Render, RenderImage, ScrollEvent, ScrollHandle,
     SharedString, Stateful, Task, WeakEntity, Window, bounds, canvas, div, fill, point, px, quad,
     rgb, rgba, size,
 };
@@ -1790,7 +1791,7 @@ impl CanvasView {
 
     fn handle_stage_scroll_wheel(
         &mut self,
-        ev: &ScrollWheelEvent,
+        ev: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2867,11 +2868,14 @@ impl CanvasView {
                     .cursor_pointer()
                     .hover(move |s| s.bg(ghost_hover).text_color(primary_fg))
                     .on_click(cx.listener(|this, _, _, cx| this.step_zoom(1.0 / 1.25, cx)))
-                    .child("−"),
+                    .child("−")
+                    .test_support(),
             )
             .child(
                 div()
                     .id("zoom-fit-toggle")
+                    .role(gpui::Role::Button)
+                    .aria_label(zoom_label.clone())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2903,7 +2907,8 @@ impl CanvasView {
                             }
                         });
                     }))
-                    .child(zoom_label),
+                    .child(zoom_label)
+                    .test_support(),
             )
             .child(
                 div()
@@ -2920,7 +2925,8 @@ impl CanvasView {
                     .cursor_pointer()
                     .hover(move |s| s.bg(ghost_hover).text_color(primary_fg))
                     .on_click(cx.listener(|this, _, _, cx| this.step_zoom(1.25, cx)))
-                    .child("+"),
+                    .child("+")
+                    .test_support(),
             );
 
         // 5. Live Pixel Inspector + compact A/B Compare dropzone chip
@@ -3015,12 +3021,16 @@ impl CanvasView {
             self.render_compare_dropzone_chip(external_name, compare_mode, stage_w, lang, theme, cx);
 
         floating_pill_bar(theme)
-            .h(px(40.0))
+            .min_h(px(40.0))
+            .flex_wrap()
+            .justify_center()
             .px(px(10.0))
-            .py(px(0.0))
+            .py(px(5.0))
             .gap(px(6.0))
             .bg(theme.card_bg.opacity(if theme.is_dark { 0.94 } else { 0.96 }))
             .max_w_full()
+            // Keep the pixel readout (and hence button positions) stable during a click.
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(is_png, |el| {
                 el.child(history_cluster)
@@ -3037,15 +3047,20 @@ impl CanvasView {
             )
             .child(bento_vdivider(theme).h(px(16.0)))
             .child(overlay_pill)
-            .child(bento_vdivider(theme).h(px(16.0)))
-            .child(zoom_cluster)
-            .child(bento_vdivider(theme).h(px(16.0)))
+            .when(stage_w >= 640., |el| {
+                el.child(bento_vdivider(theme).h(px(16.0)))
+            })
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .justify_center()
                     .items_center()
                     .gap(px(6.0))
+                    .max_w_full()
                     .flex_shrink_0()
+                    .child(zoom_cluster)
+                    .child(bento_vdivider(theme).h(px(16.0)))
                     .when_some(pixel_inspector, |el, inspector| el.child(inspector))
                     .child(ab_chip),
             )
@@ -5662,6 +5677,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let geom_cell = self.last_geom.clone();
+        let view_id = cx.entity_id();
         let force_single = payload.live_align_active || payload.stego_single_stage;
         let is_split = !force_single
             && !payload.hold_original
@@ -5777,6 +5793,11 @@ impl CanvasView {
 
         let mut stage = div()
             .id("canvas-viewport-stage")
+            .role(gpui::Role::Image)
+            .aria_label(tr(lang, "画布", "Canvas"))
+            .when(is_split, |el| {
+                el.aria_value(format!("{:.1}%", payload.split_ratio * 100.))
+            })
             .relative()
             .flex()
             .flex_col()
@@ -5814,7 +5835,7 @@ impl CanvasView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_stage_mouse_up))
             .on_drag(CanvasDragToken, |_, _, _, cx| cx.new(|_| EmptyView))
             .on_drag_move::<CanvasDragToken>(cx.listener(Self::handle_stage_drag_move))
-            .on_scroll_wheel(cx.listener(Self::handle_stage_scroll_wheel))
+            .on_scroll(cx.listener(Self::handle_stage_scroll_wheel))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 if !*hovered {
                     let mut changed = false;
@@ -5841,6 +5862,9 @@ impl CanvasView {
                     move |stage_bounds: Bounds<Pixels>, _window, _cx| stage_bounds,
                     move |stage_bounds, _, window, _| {
                         let geom = compute_viewport_geometry(stage_bounds, &payload);
+                        if geom_cell.get().stage_bounds.size.width != stage_bounds.size.width {
+                            window.on_next_frame(move |_, cx| cx.notify(view_id));
+                        }
                         geom_cell.set(geom);
                         paint_canvas_stage(stage_bounds, geom, &payload, window);
                     },
@@ -6552,7 +6576,9 @@ impl CanvasView {
                                             cx.notify();
                                         }
                                     });
-                                })),
+                                }))
+                                .aria_selected(playing)
+                                .test_support(),
                             )
                             .child(
                                 icon_only_button(
@@ -7086,7 +7112,7 @@ impl Render for CanvasView {
             snap.zoom
         };
 
-        // Estimate stage width immediately (matches V2 shell's 56px rail + 316/296px drawer)
+        // Only estimate before the first paint. Dock widths can differ by hundreds of pixels.
         let viewport_w = f32::from(window.viewport_size().width);
         let drawer_w = if viewport_w < 1220.0 { 296.0 } else { 316.0 };
         let est_stage_w = if drawer_open {
@@ -7095,7 +7121,7 @@ impl Render for CanvasView {
             (viewport_w - 56.0).max(320.0)
         };
         let measured_stage_w = f32::from(last_geom.stage_bounds.size.width);
-        let stage_w = if measured_stage_w > 10.0 && (measured_stage_w - est_stage_w).abs() < 80.0 {
+        let stage_w = if measured_stage_w > 10.0 {
             measured_stage_w
         } else {
             est_stage_w
@@ -7496,7 +7522,8 @@ impl Render for CanvasView {
                 extra_bottom_clearance += 28.0;
             }
         }
-        let pad_bottom = 72.0 + extra_bottom_clearance;
+        let toolbar_height = if stage_w < 640. { 106. } else { 72. };
+        let pad_bottom = toolbar_height + extra_bottom_clearance;
 
         let bottom_stack = div()
             .absolute()
@@ -7603,6 +7630,7 @@ impl Render for CanvasView {
             &theme,
             cx,
         )
+        .test_support()
         .into_any_element()
     }
 }
@@ -9754,7 +9782,8 @@ fn paint_image_checked(
     paint_failed: &Cell<bool>,
     window: &mut Window,
 ) -> bool {
-    match window.paint_image(rect, Corners::all(px(0.0)), img.clone(), 0, false) {
+    // The caller clips each pane with a content mask. Keep the full image transform.
+    match window.paint_image(rect, rect, Corners::all(px(0.0)), img.clone(), 0, false) {
         Ok(()) => true,
         Err(_) => {
             paint_failed.set(true);

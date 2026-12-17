@@ -1,0 +1,25 @@
+[package]
+name = "lovely-ws-gpui"
+version = "0.1.0"
+edition = "2024"
+authors = ["LovelyTeams"]
+license = "MIT OR Apache-2.0"
+description = "Thin GPUI client bridge for Lovely Forensic Workstation (zero gpui-component dependency)"
+publish = false
+
+[features]
+default = ["workstation"]
+transport = ["dep:async-channel", "dep:tungstenite"]
+workstation = ["transport", "dep:gpui"]
+
+[dependencies]
+lovely-ws-proto = { path = "../lovely-ws-proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-channel = { version = "2", optional = true }
+tungstenite = { version = "0.24", default-features = false, features = ["handshake", "url"], optional = true }
+# Resolve the same backend as the host, including the optional GPUI Fast comparison.
+gpui = { package = "gpui-kit", version = "1.0.0", default-features = false, features = ["gpui-pre", "x11"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"

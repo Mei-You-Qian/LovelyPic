@@ -6,6 +6,21 @@ use lovelypic_core::{
     qr::{scan_qr_with_wechat, QrDecoder, QrHit, QrMode, WeChatDecoder, MAX_SIDE},
 };
 
+mod repair;
+use repair::RepairPreview;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QrTool {
+    Scan(QrMode),
+    Repair,
+}
+
+impl Default for QrTool {
+    fn default() -> Self {
+        Self::Scan(QrMode::Quick)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Source {
     tab: u64,
@@ -35,15 +50,21 @@ struct Entry {
     crop: RgbaImageBuffer,
 }
 
+enum Output {
+    Scan(QrMode, Vec<Entry>, Option<String>),
+    Repair(Box<RepairPreview>),
+}
+
 enum Update {
     Progress(usize, usize, String),
-    Finished(Result<(Vec<Entry>, Option<String>), String>),
+    Finished(Result<Output, String>),
 }
 
 #[derive(Default)]
 pub(super) struct QrPanel {
     source: Option<Source>,
-    mode: Option<QrMode>,
+    mode: QrTool,
+    repair: Option<Box<RepairPreview>>,
     task: Option<Task<()>>,
     progress: Option<(usize, usize, String)>,
     results: Vec<Entry>,
@@ -75,6 +96,7 @@ fn method_label(method: &str, lang: Lang) -> String {
         "Blur" => "模糊",
         "Reduced" => "缩小",
         "Enlarged" => "放大",
+        "Repairing QR" => "修补并回读验证",
         _ => base,
     }
     .replace(" bit ", " 位 ")
@@ -226,7 +248,7 @@ impl ExpertInspectorView {
         else {
             return;
         };
-        let mode = self.qr.mode.unwrap_or(QrMode::Quick);
+        let tool = self.qr.mode;
         // When the APNG is paused, its composited frame may differ from the fallback IDAT.
         let animation = source
             .frame
@@ -263,6 +285,13 @@ impl ExpertInspectorView {
                             tr(lang, "图像不可用", "Image unavailable").to_string()
                         })?
                     };
+                    let QrTool::Scan(mode) = tool else {
+                        let result = repair::run(&pixels, lang, |done, total| {
+                            tx.try_send(Update::Progress(done, total, "Repairing QR".into()))
+                                .is_ok()
+                        })?;
+                        return Ok(Output::Repair(Box::new(result)));
+                    };
                     #[cfg(wechat_qr)]
                     let cancelled = || tx.is_closed();
                     #[cfg(wechat_qr)]
@@ -285,15 +314,24 @@ impl ExpertInspectorView {
                             Entry { hit, crop }
                         })
                         .collect();
-                    Ok((entries, report.wechat_error))
+                    Ok(Output::Scan(mode, entries, report.wechat_error))
                 };
-                let _ = tx.try_send(Update::Finished(scan()));
+                let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(scan))
+                    .unwrap_or_else(|_| {
+                        Err(tr(
+                            lang,
+                            "二维码处理失败，请裁切后重试。",
+                            "QR processing failed. Try cropping the image.",
+                        )
+                        .into())
+                    });
+                let _ = tx.try_send(Update::Finished(out));
             })
             .detach();
         self.qr.task = Some(cx.spawn(async move |this, cx| {
             while let Ok(msg) = rx.recv().await {
                 let result = this.update(cx, |view, cx| {
-                    if view.qr.source != Some(source) {
+                    if view.qr.source != Some(source) || view.qr.mode != tool {
                         return false;
                     }
                     if view.store.read(cx).active_tab().map(Source::of) != Some(source) {
@@ -310,7 +348,11 @@ impl ExpertInspectorView {
                             view.qr.task = None;
                             view.qr.progress = None;
                             match out {
-                                Ok((entries, warning)) => {
+                                Ok(Output::Repair(result)) => {
+                                    view.qr.preview = Some(rgba_to_render_image(&result.repair.image));
+                                    view.qr.repair = Some(result);
+                                }
+                                Ok(Output::Scan(mode, entries, warning)) => {
                                     view.qr.warning = warning;
                                     if entries.is_empty() {
                                         view.qr.quick_missed = mode == QrMode::Quick;
@@ -323,8 +365,8 @@ impl ExpertInspectorView {
                                                 ),
                                                 QrMode::Enhanced => tr(
                                                     lang,
-                                                    "未能解析。可裁切二维码区域后重试。",
-                                                    "No code decoded. Try cropping to the code.",
+                                                    "未能解析。请裁切二维码区域后重试。码面有破损时，可试试「修补」。",
+                                                    "No code decoded. Crop to one code or try Repair for damaged codes.",
                                                 ),
                                                 QrMode::BitPlanes => tr(
                                                     lang,
@@ -362,7 +404,7 @@ impl ExpertInspectorView {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &self.qr;
-        let mode = state.mode.unwrap_or(QrMode::Quick);
+        let mode = state.mode;
         let tab = self.store.read(cx).active_tab();
         let frame = state.source.and_then(|s| s.frame);
         let running = state.task.is_some();
@@ -388,27 +430,32 @@ impl ExpertInspectorView {
             ));
         let mut modes = segmented_pill_container(theme);
         for (id, m, title) in [
-            ("qr-quick", QrMode::Quick, tr(lang, "快速", "Quick")),
+            (
+                "qr-quick",
+                QrTool::Scan(QrMode::Quick),
+                tr(lang, "快速", "Quick"),
+            ),
             (
                 "qr-enhanced",
-                QrMode::Enhanced,
+                QrTool::Scan(QrMode::Enhanced),
                 tr(lang, "增强扫码", "Enhanced"),
             ),
             (
                 "qr-planes",
-                QrMode::BitPlanes,
+                QrTool::Scan(QrMode::BitPlanes),
                 tr(lang, "位平面", "Bit planes"),
             ),
+            ("qr-repair", QrTool::Repair, tr(lang, "修补", "Repair")),
         ] {
             let item = segmented_pill_item(id, title, mode == m, theme)
                 .flex_1()
-                .px(px(5.));
+                .px(px(2.));
             modes = modes.child(if running || m == mode {
                 item
             } else {
                 item.on_click(cx.listener(move |this, _, _, cx| {
                     this.clear_qr();
-                    this.qr.mode = Some(m);
+                    this.qr.mode = m;
                     cx.notify();
                 }))
             });
@@ -467,25 +514,30 @@ impl ExpertInspectorView {
             ));
         }
         let hint = match mode {
-            QrMode::Quick => tr(
+            QrTool::Scan(QrMode::Quick) => tr(
                 lang,
                 "解析可见二维码，可识别多码。不会自动打开链接。",
                 "Scan visible codes. Links stay unopened.",
             ),
-            QrMode::Enhanced if cfg!(wechat_qr) => tr(
+            QrTool::Scan(QrMode::Enhanced) if cfg!(wechat_qr) => tr(
                 lang,
                 "微信检测与超分辨率模型配合 quircs 离线解析。未识别时自动组合缩放、调亮和模糊，尝试还原艺术码。",
                 "WeChat detection and super-resolution plus quircs. If no code is found, try scaled, brightened and blurred views for artistic codes offline.",
             ),
-            QrMode::Enhanced => tr(
+            QrTool::Scan(QrMode::Enhanced) => tr(
                 lang,
                 "尝试反色、调整亮度与缩放，适合低对比度和艺术二维码。",
                 "Try inversion, brightness and scaling for faint or artistic codes.",
             ),
-            QrMode::BitPlanes => tr(
+            QrTool::Scan(QrMode::BitPlanes) => tr(
                 lang,
                 "检查透明度和 RGBA 各通道的低 4 位，寻找隐藏的二维码。",
                 "Check transparency and the lowest four bits of each RGBA channel.",
+            ),
+            QrTool::Repair => tr(
+                lang,
+                "选一张只含一个二维码的图片。可补全角上的定位方块，用纠错信息恢复部分污损。原图保持不变。",
+                "Use one QR code per image. Restore corner squares and correct limited damage. The source stays unchanged.",
             ),
         };
         section = section.child(hint);
@@ -503,14 +555,20 @@ impl ExpertInspectorView {
             rounded_button_with_icon(
                 "qr-scan",
                 IconName::Scan,
-                if state.quick_missed {
+                if mode == QrTool::Repair {
+                    if state.repair.is_some() {
+                        tr(lang, "重新修补", "Repair again")
+                    } else {
+                        tr(lang, "修补二维码", "Repair QR code")
+                    }
+                } else if state.quick_missed {
                     tr(lang, "改用增强扫码", "Try enhanced scan")
                 } else if count > 0 {
                     tr(lang, "重新解析", "Scan again")
                 } else {
                     tr(lang, "解析二维码", "Scan QR codes")
                 },
-                if count > 0 {
+                if count > 0 || state.repair.is_some() {
                     ButtonVariant::Secondary
                 } else {
                     ButtonVariant::SoftAccent
@@ -522,7 +580,7 @@ impl ExpertInspectorView {
             .h(px(32.))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.qr.quick_missed {
-                    this.qr.mode = Some(QrMode::Enhanced);
+                    this.qr.mode = QrTool::Scan(QrMode::Enhanced);
                 }
                 this.scan_qr_action(cx)
             })),
@@ -537,6 +595,9 @@ impl ExpertInspectorView {
         }
         if let Some(message) = &state.message {
             return section.child(div().text_color(theme.warning).child(message.clone()));
+        }
+        if let Some(repair) = &state.repair {
+            return section.child(self.render_repair(repair, lang, theme, cx));
         }
         let Some(entry) = state.results.get(state.selected) else {
             return section;
@@ -614,7 +675,7 @@ impl ExpertInspectorView {
         if let Some(frame) = frame {
             details = details.child(format!("APNG · #{}", frame + 1));
         }
-        let mut card = div()
+        let card = div()
             .w_full()
             .min_w_0()
             .flex()
@@ -638,16 +699,28 @@ impl ExpertInspectorView {
                     ))
                     .child(details),
             );
+        section.child(self.qr_payload(card, hit, lang, theme, cx))
+    }
+
+    fn qr_payload(
+        &self,
+        mut card: Div,
+        hit: &QrHit,
+        lang: Lang,
+        theme: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let n = self.qr.selected + 1;
         let text = hit
             .text
             .as_ref()
             .filter(|v| !v.is_empty() && !v.contains('\0'));
         let preview = if let Some(t) = text {
-            truncate_chars(t, 320).replace(['\r', '\n', '\t'], " ")
+            t.clone()
         } else if hit.bytes.is_empty() {
             tr(lang, "空内容", "Empty payload").into()
         } else {
-            format!("HEX  {}", truncate_chars(&hex_encode(&hit.bytes), 128))
+            format!("HEX  {}", hex_encode(&hit.bytes))
         };
         card = card.child(
             div()
@@ -660,10 +733,17 @@ impl ExpertInspectorView {
                 .rounded(px(6.))
                 .text_color(theme.text_primary)
                 .font(mono_font())
-                .child(preview),
+                .id("qr-payload")
+                .max_h(px(168.))
+                .overflow_y_scroll()
+                .child(crate::components::evidence_text(
+                    ("qr-data", n),
+                    preview,
+                    theme,
+                )),
         );
         if hit.bytes.is_empty() {
-            return section.child(card);
+            return card;
         }
         let mut controls = div().flex().flex_wrap().items_center().gap(px(5.));
         if let Some(text) = text {
@@ -725,7 +805,35 @@ impl ExpertInspectorView {
                     )
                 })),
             );
-        section.child(card.child(controls))
+        #[cfg(feature = "workstation")]
+        if crate::workstation::is_connected(cx) {
+            let push_text = text.cloned();
+            let push_hex = hex_encode(&hit.bytes);
+            let push_method = hit.method.clone();
+            let push_decoder = decoder_label(hit.decoder, lang);
+            controls = controls.child(
+                compact_button_with_icon(
+                    ("qr-push-ws", n),
+                    IconName::ExternalLink,
+                    tr(lang, "推送到工作台", "Push to Workstation"),
+                    ButtonVariant::SoftAccent,
+                    false,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.request_pending_action(
+                        PendingAppAction::PushQrToWorkstation {
+                            text: push_text.clone(),
+                            hex: push_hex.clone(),
+                            method: push_method.clone(),
+                            decoder: push_decoder.clone(),
+                        },
+                        cx,
+                    );
+                })),
+            );
+        }
+        card.child(controls)
     }
 }
 

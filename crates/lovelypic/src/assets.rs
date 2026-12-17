@@ -65,7 +65,9 @@ impl AssetSource for LovelyAssets {
             "icons/activity.svg" => Some(include_bytes!("../assets/icons/activity.svg")),
             "icons/maximize-2.svg" => Some(include_bytes!("../assets/icons/maximize-2.svg")),
             "icons/cpu.svg" => Some(include_bytes!("../assets/icons/cpu.svg")),
-            _ => None,
+            // Kit reports absent bundled icons as errors. Our AssetSource
+            // contract lets callers try their own fallback on Ok(None).
+            _ => return gpui::assets::Assets.load(path).or(Ok(None)),
         };
         Ok(bytes.map(Cow::Borrowed))
     }

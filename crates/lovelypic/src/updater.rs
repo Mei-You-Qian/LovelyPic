@@ -1263,11 +1263,20 @@ const fn default_ai_custom_logit_index() -> usize {
     0
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockPreferences {
+    pub enabled: bool,
+    pub layout: Option<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedSettings {
+    pub dock: DockPreferences,
     #[serde(default = "default_theme")]
     pub theme: String,
+    pub drawer_width: Option<u16>,
     #[serde(default = "default_lang")]
     pub lang: String,
     #[serde(default = "default_safety_mode")]
@@ -1294,6 +1303,8 @@ impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
             theme: default_theme(),
+            drawer_width: None,
+            dock: DockPreferences::default(),
             lang: default_lang(),
             safety_mode: default_safety_mode(),
             auto_check_updates: default_auto_check_updates(),
@@ -1399,7 +1410,8 @@ mod tests {
 
     #[test]
     fn lovelypic_updates_existing_lovelypng_installations() {
-        assert_eq!(CURRENT_VERSION, "0.0.7");
+        assert_eq!(CURRENT_VERSION, "0.0.8");
+        assert!(is_newer_version("0.0.7", CURRENT_VERSION));
         assert!(is_newer_version("0.0.6", CURRENT_VERSION));
         assert_eq!(GITHUB_OWNER, "Tokeii0");
         assert_eq!(GITHUB_REPO, "LovelyPic");
@@ -1461,7 +1473,7 @@ mod tests {
     #[test]
     fn selects_best_windows_x64_exe_then_zip_fallback() {
         let cli = ReleaseAssetInfo {
-            name: "LovelyPic-CLI-v0.0.7-windows-x64.zip".to_string(),
+            name: format!("LovelyPic-CLI-v{CURRENT_VERSION}-windows-x64.zip"),
             download_url: "https://example.com/cli.zip".to_string(),
             size_bytes: 1000,
         };
@@ -1669,6 +1681,11 @@ mod tests {
 
         let custom = PersistedSettings {
             theme: "dark".to_string(),
+            drawer_width: Some(385),
+            dock: DockPreferences {
+                enabled: true,
+                layout: Some(serde_json::json!({"version": 1})),
+            },
             lang: "en".to_string(),
             safety_mode: "free_experiment".to_string(),
             auto_check_updates: false,
@@ -1695,6 +1712,7 @@ mod tests {
         fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
         let partial = load_persisted_settings_from(&path);
         assert_eq!(partial.theme, "dark");
+        assert_eq!(partial.drawer_width, None);
         assert_eq!(partial.lang, "zh");
         assert_eq!(partial.safety_mode, "guided");
         assert!(partial.auto_check_updates);

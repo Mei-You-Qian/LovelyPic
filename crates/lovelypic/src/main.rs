@@ -12,11 +12,13 @@ mod updater;
 mod views;
 #[cfg(wechat_qr)]
 mod wechat_qr;
+#[cfg(feature = "workstation")]
+mod workstation;
 
 use std::path::PathBuf;
 
 use gpui::prelude::*;
-use gpui::{App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use lovelypic_core::ChannelView;
 
 use crate::app::{LovelyPicApp, StartupOptions, localized_window_title};
@@ -159,6 +161,20 @@ where
                     .as_deref()
                     .is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no"));
             }
+            "--data-dir" => {
+                if let Some(val) = next_val(inline_val, &mut iter) {
+                    if !val.trim().is_empty() {
+                        opts.data_dir = Some(PathBuf::from(val));
+                    }
+                }
+            }
+            "--workstation-session" => {
+                if let Some(val) = next_val(inline_val, &mut iter) {
+                    if !val.trim().is_empty() {
+                        opts.workstation_session = Some(val);
+                    }
+                }
+            }
             other if !other.starts_with('-') => {
                 opts.files.push(PathBuf::from(other));
             }
@@ -191,45 +207,54 @@ fn main() {
         return;
     }
     let startup_options = parse_startup_options(std::env::args().skip(1));
+    if let Some(dir) = startup_options.data_dir.as_ref() {
+        data_paths::set_data_dir_override(dir.clone());
+    }
 
-    Application::new()
+    gpui::application()
         .with_assets(assets::LovelyAssets)
-        .run(move |cx: &mut App| {
-        let (win_w, win_h) = choose_initial_window_size(cx);
-        let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
+        .run(move |cx| {
+            gpui::init(cx);
+            #[cfg(feature = "workstation")]
+            workstation::init(cx, startup_options.workstation_session.clone());
 
-        let initial_title = localized_window_title(startup_options.lang.unwrap_or(Lang::Zh));
-        // On Windows (gpui 0.2.2), `appears_transparent: true` sets `hide_title_bar = true`,
-        // stripping the native Win32 caption via `WM_NCCALCSIZE` while preserving resize borders,
-        // Aero Snap, DWM shadow/rounded corners, and setting the taskbar/Alt-Tab window title.
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(initial_title.into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_min_size: Some(size(px(1120.0), px(630.0))),
-            ..Default::default()
-        };
+            let (win_w, win_h) = choose_initial_window_size(cx);
+            let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
+            let initial_title = localized_window_title(startup_options.lang.unwrap_or(Lang::Zh));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(initial_title.into()),
+                    // Keep native resize borders and Snap while drawing our own title bar.
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                window_min_size: Some(size(px(1120.0), px(630.0))),
+                ..Default::default()
+            };
 
-        let init_opts = startup_options.clone();
-        if let Err(err) = cx.open_window(options, move |window, cx| {
-            #[cfg(target_os = "windows")]
-            apply_windows_window_icon(window);
-            cx.new(|cx| LovelyPicApp::new(init_opts, window, cx))
-        }) {
-            eprintln!("LovelyPic failed to open main window: {err}");
-        }
-
-        cx.activate(true);
-    });
+            let opening = gpui::open_window(options, cx, move |window, cx| {
+                #[cfg(target_os = "windows")]
+                apply_windows_window_icon(window);
+                #[cfg(feature = "workstation")]
+                window.on_window_should_close(cx, |_, cx| {
+                    workstation::shutdown(cx);
+                    true
+                });
+                cx.new(|cx| LovelyPicApp::new(startup_options, window, cx))
+            });
+            cx.spawn(async move |cx| match opening.await {
+                Ok(_) => cx.update(|cx| cx.activate(true)),
+                Err(err) => {
+                    eprintln!("LovelyPic failed to open main window: {err}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        });
 }
 
-/// Explicitly applies BOTH DPI-aware `ICON_BIG` and `ICON_SMALL` from embedded icon resource ID `1`
-/// to the live Win32 `HWND`. `gpui 0.2.2` registers a `WNDCLASSW` (which only sets `hIcon`, not
-/// `hIconSm`), so sending `WM_SETICON` ensures razor-sharp dedicated multi-resolution frames across
-/// the Windows Taskbar, Alt-Tab switcher, Task Manager, and Snap Assist.
+/// Set both DPI-aware Windows icons from embedded icon resource ID `1`.
 #[cfg(target_os = "windows")]
 fn apply_windows_window_icon(window: &gpui::Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -356,5 +381,36 @@ mod tests {
         assert_eq!(opts.mode, Some(WorkspaceMode::Expert));
         assert_eq!(opts.inspector_tab, Some(ExpertInspectorTab::Repair));
         assert!(opts.auto_repair);
+    }
+
+    #[test]
+    fn parses_workstation_session_and_data_dir_flags() {
+        let args = vec![
+            "--data-dir".to_string(),
+            r"E:\cases\c01\lovelypic".to_string(),
+            "--workstation-session=ws-sess-42".to_string(),
+            "--mode".to_string(),
+            "expert".to_string(),
+            "--inspector".to_string(),
+            "forensics".to_string(),
+            "evidence.png".to_string(),
+        ];
+        let opts = parse_startup_options(args);
+        assert_eq!(
+            opts.data_dir,
+            Some(PathBuf::from(r"E:\cases\c01\lovelypic"))
+        );
+        assert_eq!(opts.workstation_session.as_deref(), Some("ws-sess-42"));
+        assert_eq!(opts.mode, Some(WorkspaceMode::Expert));
+        assert_eq!(opts.inspector_tab, Some(ExpertInspectorTab::Forensics));
+        assert_eq!(opts.files, vec![PathBuf::from("evidence.png")]);
+
+        let inline = parse_startup_options(vec![
+            "--data-dir=/tmp/isolated".to_string(),
+            "--workstation-session".to_string(),
+            "sess-99".to_string(),
+        ]);
+        assert_eq!(inline.data_dir, Some(PathBuf::from("/tmp/isolated")));
+        assert_eq!(inline.workstation_session.as_deref(), Some("sess-99"));
     }
 }

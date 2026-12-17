@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::components::evidence_text;
 use gpui::prelude::*;
 use gpui::{
     Context, Div, Entity, FontWeight, Hsla, MouseButton, Render, RenderImage, ScrollHandle,
@@ -484,6 +485,7 @@ fn kv_row(
     mono_value: bool,
     theme: &ThemeColors,
 ) -> Div {
+    let label: SharedString = label.into();
     let mut val = div()
         .text_size(px(11.5))
         .line_height(px(16.0))
@@ -509,9 +511,9 @@ fn kv_row(
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
                 .flex_shrink_0()
-                .child(label.into()),
+                .child(label.clone()),
         )
-        .child(val.child(value.into()))
+        .child(val.child(evidence_text(label, value, theme)))
 }
 
 fn kv_row_compact(
@@ -521,6 +523,7 @@ fn kv_row_compact(
     mono_value: bool,
     theme: &ThemeColors,
 ) -> Div {
+    let label: SharedString = label.into();
     let mut val = div()
         .text_size(px(11.5))
         .line_height(px(16.0))
@@ -547,9 +550,9 @@ fn kv_row_compact(
                 .min_w_0()
                 .flex_1()
                 .truncate()
-                .child(label.into()),
+                .child(label.clone()),
         )
-        .child(val.child(value.into()))
+        .child(val.child(evidence_text(label, value, theme)))
 }
 
 // ---------------------------------------------------------------------------
@@ -891,6 +894,27 @@ impl AuthenticityModalView {
                         this.request_app_action(PendingAppAction::ExportAuthenticityJson, cx);
                     })),
                 );
+            #[cfg(feature = "workstation")]
+            if crate::workstation::is_connected(cx) {
+                right = right.child(
+                    compact_button_with_icon(
+                        "auth-modal-push-ws",
+                        IconName::ExternalLink,
+                        tr(lang, "推送到工作台", "Push to Workstation"),
+                        ButtonVariant::Primary,
+                        false,
+                        theme,
+                    )
+                    .h(px(28.0))
+                    .px(px(9.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.request_app_action(
+                            PendingAppAction::PushAuthenticityToWorkstation,
+                            cx,
+                        );
+                    })),
+                );
+            }
         }
 
         right = right.child(
@@ -1618,7 +1642,7 @@ impl AuthenticityModalView {
                         ),
                 );
 
-            for anomaly in anomalies {
+            for (i, anomaly) in anomalies.iter().enumerate() {
                 let (sev_bg, sev_fg) = severity_palette(anomaly.severity, theme);
                 banner = banner.child(
                     div()
@@ -1667,7 +1691,11 @@ impl AuthenticityModalView {
                                 .text_size(px(11.0))
                                 .line_height(px(16.0))
                                 .text_color(theme.text_secondary)
-                                .child(tr(lang, &anomaly.detail_zh, &anomaly.detail_en).to_string()),
+                                .child(evidence_text(
+                                    ("anomaly", i),
+                                    tr(lang, &anomaly.detail_zh, &anomaly.detail_en).to_string(),
+                                    theme,
+                                )),
                         ),
                 );
             }
@@ -1945,7 +1973,11 @@ impl AuthenticityModalView {
                         .text_color(theme.text_secondary)
                         .flex_1()
                         .min_w_0()
-                        .child(tr(lang, &tx.summary_zh, &tx.summary_en).to_string()),
+                        .child(evidence_text(
+                            "tx-summary",
+                            tr(lang, &tx.summary_zh, &tx.summary_en).to_string(),
+                            theme,
+                        )),
                 ),
         );
 
@@ -3523,7 +3555,7 @@ impl AuthenticityModalView {
             );
         }
 
-        for finding in contradictions {
+        for (i, finding) in contradictions.iter().enumerate() {
             let (sev_bg, sev_fg) = severity_palette(finding.severity, theme);
 
             let mut src_row = div()
@@ -3595,7 +3627,11 @@ impl AuthenticityModalView {
                         .text_size(px(11.5))
                         .line_height(px(17.0))
                         .text_color(theme.text_primary)
-                        .child(tr(lang, &finding.detail_zh, &finding.detail_en).to_string()),
+                        .child(evidence_text(
+                            ("finding", i),
+                            tr(lang, &finding.detail_zh, &finding.detail_en).to_string(),
+                            theme,
+                        )),
                 )
                 .child(
                     div()
@@ -3715,7 +3751,11 @@ impl AuthenticityModalView {
                             .text_color(theme.success)
                             .flex_1()
                             .min_w_0()
-                            .child(tr(lang, &thumb.summary_zh, &thumb.summary_en).to_string()),
+                            .child(evidence_text(
+                                "thumb-summary",
+                                tr(lang, &thumb.summary_zh, &thumb.summary_en).to_string(),
+                                theme,
+                            )),
                     ),
             );
         }
@@ -3942,7 +3982,11 @@ impl AuthenticityModalView {
                             .text_size(px(11.0))
                             .line_height(px(15.5))
                             .text_color(theme.text_secondary)
-                            .child(tr(lang, &ela.summary_zh, &ela.summary_en).to_string()),
+                            .child(evidence_text(
+                                "ela-summary",
+                                tr(lang, &ela.summary_zh, &ela.summary_en).to_string(),
+                                theme,
+                            )),
                     ),
             )
             .child(
@@ -4146,7 +4190,11 @@ impl AuthenticityModalView {
                     .text_size(px(11.0))
                     .line_height(px(15.5))
                     .text_color(theme.text_secondary)
-                    .child(tr(lang, &copy_move.summary_zh, &copy_move.summary_en).to_string()),
+                    .child(evidence_text(
+                        "copy_move-summary",
+                        tr(lang, &copy_move.summary_zh, &copy_move.summary_en).to_string(),
+                        theme,
+                    )),
             );
         }
 
@@ -4518,7 +4566,11 @@ impl AuthenticityModalView {
                         .text_color(theme.text_secondary)
                         .flex_1()
                         .min_w_0()
-                        .child(tr(lang, &c2pa.summary_zh, &c2pa.summary_en).to_string()),
+                        .child(evidence_text(
+                            "c2pa-summary",
+                            tr(lang, &c2pa.summary_zh, &c2pa.summary_en).to_string(),
+                            theme,
+                        )),
                 )
                 .when(c2pa.has_jumbf, |el| {
                     el.child(
@@ -5184,7 +5236,11 @@ impl AuthenticityModalView {
                     .text_size(px(11.5))
                     .line_height(px(16.0))
                     .text_color(theme.text_secondary)
-                    .child(tr(lang, &codec.summary_zh, &codec.summary_en).to_string()),
+                    .child(evidence_text(
+                        "codec-summary",
+                        tr(lang, &codec.summary_zh, &codec.summary_en).to_string(),
+                        theme,
+                    )),
             );
 
         if let Some(jpeg) = codec.jpeg.as_ref() {
@@ -5813,7 +5869,7 @@ impl AuthenticityModalView {
                                 .font(mono_font())
                                 .text_size(px(10.5))
                                 .text_color(theme.text_primary)
-                                .child(truncate_display_label(tag_val, 140)),
+                                .child(evidence_text(("exif", idx), tag_val.clone(), theme)),
                         ),
                 );
             }

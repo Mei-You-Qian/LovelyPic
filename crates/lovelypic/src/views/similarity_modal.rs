@@ -332,7 +332,7 @@ impl SimilarityModalView {
                         this.source_b = SimilaritySourceB::LocalFile(id);
                         cx.notify();
                     });
-                    let _ = store.update(cx, |s, cx| {
+                    store.update(cx, |s, cx| {
                         let lang = s.prefs.lang;
                         let msg = match lang {
                             Lang::Zh => {
@@ -347,7 +347,7 @@ impl SimilarityModalView {
                     });
                 }
                 Err(err) => {
-                    let _ = store.update(cx, |s, cx| {
+                    store.update(cx, |s, cx| {
                         let lang = s.prefs.lang;
                         let msg = match lang {
                             Lang::Zh => format!("无法加载对比图 `{file_name}`：{err}"),
@@ -522,7 +522,7 @@ impl SimilarityModalView {
                 })
                 .await;
 
-            let _ = store.update(cx, |s, cx| {
+            store.update(cx, |s, cx| {
                 let lang = s.prefs.lang;
                 match write_res {
                     Ok(byte_len) => {

@@ -177,10 +177,6 @@ impl IconName {
 }
 
 /// Renders an embedded monochrome SVG icon at `size_px` tinted with `color`.
-///
-/// Explicitly sets `.text_color(color)` because `gpui 0.2.2`'s `Svg::paint` only
-/// paints when `style.text.color` is `Some(...)`, tinting the rasterized alpha mask
-/// as a GPU `MonochromeSprite`.
 pub fn icon(name: IconName, size_px: f32, color: Hsla) -> Svg {
     svg()
         .path(name.path())

@@ -1,6 +1,7 @@
 # Rust / Cargo build outputs (keep Cargo.lock tracked for reproducible binary builds)
 /target/
 **/*.rs.bk
+/scripts/__pycache__/
 
 # Local research / challenge fixtures & UI exploration drafts
 /ctf_challenges/
