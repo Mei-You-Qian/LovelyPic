@@ -65,8 +65,11 @@ jobs:
           }
           ninja --version
 
+      - name: Prepare the pinned MiSans font for mosaic analysis
+        run: ./scripts/prepare-mosaic-font.ps1
+
       - name: Run workspace tests
-        run: cargo test --locked --workspace
+        run: cargo test --release --locked --workspace
 
       - name: Build desktop app and CLI
         run: cargo build --locked --release -p lovelypic -p lovelypic-cli
@@ -94,6 +97,7 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item "crates/mosaic-lens/THIRD_PARTY_NOTICES.txt" "dist/LovelyPic-Mosaic-NOTICE.txt"
           Copy-Item "target/wechat/runtime/NOTICE.txt" "dist/LovelyPic-WeChat-QR-NOTICE.txt"
           $outName = "LovelyPic-$($env:RELEASE_TAG)-windows-x64.exe"
           $outPath = Join-Path "dist" $outName
@@ -163,3 +167,4 @@ jobs:
             dist/LovelyPic-CLI-${{ steps.meta.outputs.tag }}-windows-x64.zip
             dist/LovelyPic-CLI-${{ steps.meta.outputs.tag }}-windows-x64.zip.sha256
             dist/LovelyPic-WeChat-QR-NOTICE.txt
+            dist/LovelyPic-Mosaic-NOTICE.txt

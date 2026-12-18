@@ -1410,7 +1410,8 @@ mod tests {
 
     #[test]
     fn lovelypic_updates_existing_lovelypng_installations() {
-        assert_eq!(CURRENT_VERSION, "0.0.8");
+        assert_eq!(CURRENT_VERSION, "0.0.9");
+        assert!(is_newer_version("0.0.8", CURRENT_VERSION));
         assert!(is_newer_version("0.0.7", CURRENT_VERSION));
         assert!(is_newer_version("0.0.6", CURRENT_VERSION));
         assert_eq!(GITHUB_OWNER, "Tokeii0");

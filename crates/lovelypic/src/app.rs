@@ -159,6 +159,8 @@ pub(crate) fn build_studio_tooltip(
 /// massive calm `CanvasView`, sample thumbnails, OS drag-and-drop handling, keyboard shortcuts,
 /// and smooth theme/toast timers.
 pub struct LovelyPicApp {
+    #[cfg(windows)]
+    pub(crate) mosaic: Option<crate::mosaic::MosaicWorkspace>,
     pub store: Entity<AppStore>,
     pub canvas: Entity<CanvasView>,
     pub(crate) workspace: Option<crate::views::workspace::Workspace>,
@@ -433,6 +435,8 @@ impl LovelyPicApp {
         window.set_window_title(localized_window_title(initial_lang));
 
         let mut app = Self {
+            #[cfg(windows)]
+            mosaic: None,
             store: store.clone(),
             canvas,
             workspace: None,
@@ -596,7 +600,20 @@ impl LovelyPicApp {
             ThemeMode::Dark => gpui::component::ThemeMode::Dark,
             ThemeMode::Light => gpui::component::ThemeMode::Light,
         };
+        let colors = prefs.theme_colors();
         gpui::component::Theme::change(mode, Some(window), cx);
+        // Keep GPUI Kit controls in the same accent as the native toolbar.
+        let theme = gpui::component::Theme::global_mut(cx);
+        theme.primary = colors.accent;
+        theme.primary_hover = colors.accent_hover;
+        theme.primary_active = colors.accent_hover;
+        theme.primary_foreground = colors.text_on_accent;
+        theme.button_primary = theme.primary;
+        theme.button_primary_hover = theme.primary_hover;
+        theme.button_primary_active = theme.primary_active;
+        theme.tokens.button_primary.background = theme.primary.into();
+        theme.tokens.button_primary_hover.background = theme.primary_hover.into();
+        theme.tokens.button_primary_active.background = theme.primary_active.into();
     }
 
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2519,6 +2536,12 @@ impl LovelyPicApp {
         }
         if mods.secondary(cx) && !mods.alt {
             match key {
+                #[cfg(windows)]
+                "m" if mods.shift && !ev.is_held && !is_any_text_input_focused(window) => {
+                    self.open_mosaic(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 "z" if mods.shift => {
                     self.redo(cx);
                     cx.stop_propagation();
@@ -3147,6 +3170,30 @@ impl Render for LovelyPicApp {
         self.store.update(cx, |s, _| {
             s.drain_all_stale_images(window);
         });
+
+        // Mount the analysis panel in this window in place of the editor. Its
+        // key and drop handlers are isolated from the ordinary editing surface.
+        #[cfg(windows)]
+        {
+            self.discard_stale_mosaic(window, cx);
+            if let Some(workspace) = self.mosaic.as_ref().filter(|m| m.visible) {
+                let panel = workspace.panel.clone();
+                let theme = self.store.read(cx).prefs.theme_colors();
+                let bar = render_topbar(self, window, cx);
+                return div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .overflow_hidden()
+                    .bg(theme.canvas_bg)
+                    .text_color(theme.text_primary)
+                    .font(ui_font())
+                    .when(!window.is_maximized(), |d| d.border_1().border_color(theme.border))
+                    .on_key_down(cx.listener(Self::mosaic_key_down))
+                    .child(bar)
+                    .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(panel));
+            }
+        }
 
         // Automatically clear external-drag banner whenever GPUI has no active drag.
         if self.is_dragging_external && !cx.has_active_drag() {

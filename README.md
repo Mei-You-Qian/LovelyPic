@@ -5,8 +5,8 @@
 <h1 align="center">LovelyPic</h1>
 
 <p align="center">
-  在本地检查图片来源、复核 AI 生成线索、分析隐写、识别二维码，或修复损坏的 PNG。<br />
-  <em>A desktop toolkit for image forensics, steganography, QR decoding and PNG repair.</em>
+  在本地检查图片来源、复核 AI 生成线索、分析隐写和马赛克文字、识别二维码，或修复损坏的 PNG。<br />
+  <em>A desktop toolkit for image forensics, steganography, pixelated text analysis, QR decoding and PNG repair.</em>
 </p>
 
 <p align="center">
@@ -18,23 +18,26 @@
 
 ## 下载与升级
 
-[最新版](https://github.com/Tokeii0/LovelyPic/releases/latest) · [v0.0.8 更新记录](https://github.com/Tokeii0/LovelyPic/releases/tag/v0.0.8) · [从源码构建](#从源码构建)
+[最新版](https://github.com/Tokeii0/LovelyPic/releases/latest) · [v0.0.9 更新记录](https://github.com/Tokeii0/LovelyPic/releases/tag/v0.0.9) · [从源码构建](#从源码构建)
 
-| Windows x64 · v0.0.8 | 使用方法 | 文件校验 |
+| Windows x64 · v0.0.9 | 使用方法 | 文件校验 |
 | --- | --- | --- |
-| [下载桌面版 EXE](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.8/LovelyPic-v0.0.8-windows-x64.exe) | 下载后直接运行。内置增强扫码组件，首次使用 AI 检测时按需下载模型。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.8/LovelyPic-v0.0.8-windows-x64.exe.sha256) |
-| [下载命令行版 ZIP](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.8/LovelyPic-CLI-v0.0.8-windows-x64.zip) | 解压后运行 `lovelypic-cli.exe --help`，可用脚本批量处理图片。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.8/LovelyPic-CLI-v0.0.8-windows-x64.zip.sha256) |
+| [下载桌面版 EXE](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.9/LovelyPic-v0.0.9-windows-x64.exe) | 下载后直接运行。内置马赛克解析和增强扫码组件，首次使用 AI 检测时按需下载模型。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.9/LovelyPic-v0.0.9-windows-x64.exe.sha256) |
+| [下载命令行版 ZIP](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.9/LovelyPic-CLI-v0.0.9-windows-x64.zip) | 解压后运行 `lovelypic-cli.exe --help`，可用脚本批量处理图片。 | [SHA-256](https://github.com/Tokeii0/LovelyPic/releases/download/v0.0.9/LovelyPic-CLI-v0.0.9-windows-x64.zip.sha256) |
 
 **从 LovelyPNG 升级**　项目自 v0.0.7 起更名为 LovelyPic。老用户可以在应用内检查更新，无需手动迁移设置、模型或校准记录。程序优先读取新目录中的数据，缺少某一项时会继续使用旧目录中的对应文件。
 
-新安装的设置和模型保存在 `%APPDATA%\LovelyPic`，校准记录保存在 `%LOCALAPPDATA%\LovelyPic`。图像分析在本机完成。检查更新和下载模型需要联网。
+新安装的设置和模型保存在 `%APPDATA%\LovelyPic`，校准记录保存在 `%LOCALAPPDATA%\LovelyPic`。马赛克字形比对在本机完成。检查更新、下载模型和主动发送 AI 辅助请求时需要连接相应服务。
 
 ## 快速上手
+
+**[马赛克解析](docs/mosaic-lens.md)** 已集成到 Windows 桌面版。按 `Ctrl+Shift+M` 在主窗口内切换，点击「返回工作区」回到编辑器。可选的 AI 辅助只在主动发送时将文字候选、误差和线索交给配置的服务。
 
 打开原图后，按需要选择入口。支持 PNG、APNG、JPEG、WebP、BMP、GIF 和 TIFF。数据块编辑和结构修复适用于 PNG 系列文件。
 
 | 想做什么 | 从这里开始 |
 | --- | --- |
+| 比对马赛克文字和文件名 | 点击「马赛克解析」，检查当前图片的选框，选择字符集后点「一键求解」。空白工作区会载入两行练习题。 |
 | 识别普通码或艺术二维码 | 按 `Ctrl+5` 打开[二维码解析](#二维码解析)。普通码选「快速」，融入插画的二维码选「增强扫码」。 |
 | 修补破损的二维码 | 在「二维码解析」中选[修补](#修补破损的二维码)，查看改动位置，将修补结果另存为 PNG。 |
 | 查找隐藏的文字或文件 | 按 `Ctrl+5` 打开[隐写分析](#隐写分析)，点击「开始深度搜索」，按位置和提取方式查看结果。 |
@@ -173,7 +176,10 @@ GPU 运行库下载后会校验 SHA-256，并存放在 `%APPDATA%\LovelyPic\mode
 git clone https://github.com/Tokeii0/LovelyPic.git
 Set-Location LovelyPic
 
-# 运行 Release 版本
+# 可选，下载并校验发布版使用的 MiSans Medium 字体
+.\scripts\prepare-mosaic-font.ps1
+
+# 构建并运行内置马赛克解析的桌面版
 cargo run --locked -p lovelypic --release
 
 # 运行全部单元测试
@@ -192,6 +198,13 @@ cargo build --locked --release -p lovelypic --no-default-features
 ```powershell
 cargo build --locked -p lovelypic --features ui-driver
 python scripts/gpui_driver.py
+```
+
+可在 Windows 上测试马赛克解析的入口、求解、返回、结果保留及标签切换。默认比对内置示例，追加 `--image "题图.png"` 可改用本地图片。脚本只操作测试副本，解码后会删除副本，以验证解析使用的是当前标签页在内存中的像素。
+
+```powershell
+cargo build --locked --profile ui-perf -p lovelypic --features ui-driver
+python scripts/gpui_mosaic.py
 ```
 
 发布版默认使用 GPUI 0.3.0。与 GPUI Fast 的对比结果和复现步骤见 [Windows GPUI 测试记录](docs/gpui-performance.md)。

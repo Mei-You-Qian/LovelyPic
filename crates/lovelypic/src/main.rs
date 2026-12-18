@@ -5,6 +5,8 @@ mod assets;
 mod components;
 mod data_paths;
 mod i18n;
+#[cfg(windows)]
+mod mosaic;
 mod onnx_ai;
 mod state;
 mod theme;

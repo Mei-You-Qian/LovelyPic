@@ -1,0 +1,24 @@
+[package]
+name = "lovelypic-mosaic"
+version.workspace = true
+edition = "2024"
+description = "Local glyph matching with optional AI ranking for pixelated text puzzles"
+publish = false
+
+[dependencies]
+gpui-kit = "=1.0.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+rayon = "1.11"
+serde = { version = "1", features = ["derive"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+ttf-parser = "0.25"
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+rfd = { version = "0.17", default-features = false }
+
+serde_json = "1"
+url = "2.5"
+reqwest = { version = "0.12.28", default-features = false, features = ["native-tls", "json"] }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Graphics_Gdi"] }

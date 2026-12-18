@@ -340,6 +340,59 @@ pub fn render_topbar(
         .window_control_area(WindowControlArea::Drag)
         .child(hairline_vdivider(&theme));
 
+    #[cfg(windows)]
+    if let Some(workspace) = app.mosaic.as_ref().filter(|m| m.visible) {
+        let toolbar = workspace.panel.update(cx, |studio, cx| studio.toolbar(cx));
+        let back = div()
+            .id("mosaic-back")
+            .role(gpui::Role::Button)
+            .aria_label(tr(lang, "返回工作区", "Back to workspace"))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(28.0))
+            .px(px(8.0))
+            .rounded(px(7.0))
+            .bg(theme.accent.opacity(0.10))
+            .text_color(theme.accent)
+            .text_xs()
+            .cursor_pointer()
+            .hover(move |d| d.bg(theme.accent.opacity(0.18)))
+            .on_click(cx.listener(|this, _, window, cx| this.leave_mosaic(window, cx)))
+            .child(icon(IconName::ChevronLeft, 14.0, theme.accent))
+            .child(tr(lang, "返回工作区", "Back"))
+            .test_support();
+        return div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(46.0))
+            .bg(theme.card_bg)
+            .border_b_1()
+            .border_color(theme.border)
+            .flex_shrink_0()
+            .child(brand_drag_zone)
+            .child(brand_divider_drag)
+            .child(back)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .pl(px(16.0))
+                    .gap(px(6.0))
+                    .window_control_area(WindowControlArea::Drag)
+                    .font(ui_font_semibold())
+                    .text_sm()
+                    .child(icon(IconName::Scan, 15.0, theme.text_secondary))
+                    .child(tr(lang, "马赛克解析", "Mosaic analysis")),
+            )
+            .child(toolbar)
+            .child(div().mx(px(8.0)).child(hairline_vdivider(&theme)))
+            .child(render_window_controls(is_maximized, &theme));
+    }
+
     // --- Multi-Tab Strip (interactive HTCLIENT, never inside WindowControlArea::Drag) ---
     let has_tab_items = !tab_summaries.is_empty();
     let mut tab_strip = div()
@@ -866,6 +919,40 @@ pub fn render_topbar(
         right_zone = right_zone.child(badge);
     }
     let docked = store.prefs.dock.enabled;
+    #[cfg(windows)]
+    let right_zone = {
+        let tip: SharedString = if has_tabs {
+            tr(lang, "解析当前图片里的马赛克文字", "Analyze pixelated text in the current image")
+        } else {
+            tr(lang, "进入马赛克解析，可粘贴截图或打开图片", "Paste or open an image for mosaic analysis")
+        }
+        .into();
+        right_zone.child(
+            div()
+                .id("topbar-mosaic")
+                .role(gpui::Role::Button)
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .h(px(28.0))
+                .px(px(9.0))
+                .rounded(px(7.0))
+                .text_color(theme.text_secondary)
+                .font(ui_font_medium())
+                .text_xs()
+                .whitespace_nowrap()
+                .flex_shrink_0()
+                .cursor_pointer()
+                .hover(move |s| s.bg(open_hover_bg).text_color(open_hover_fg))
+                .tooltip(move |_, cx| {
+                    build_studio_tooltip(tip.clone(), Some("Ctrl+Shift+M"), &tip_theme, cx)
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.open_mosaic(window, cx)))
+                .child(icon(IconName::Scan, 14.0, theme.text_secondary))
+                .child(tr(lang, "马赛克解析", "Mosaic analysis"))
+                .test_support(),
+        )
+    };
     let right_zone = right_zone
         .when(has_tabs && !show_welcome, |bar| {
             use crate::components::{ButtonVariant, compact_button};

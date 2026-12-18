@@ -7,6 +7,13 @@ use crate::components::IconName;
 /// Zero-overhead compile-time embedded asset source for LovelyPic's SVG icon kit.
 pub struct LovelyAssets;
 
+// Keep the host's SVGs first and add the extra icons used by the inline
+// mosaic tool. This avoids bundling the entire Lucide catalog.
+gpui::assets::icon_assets!(MosaicIcons, [
+    BookOpen, ChevronDown, ChevronUp, CircleQuestionMark, ClipboardPaste,
+    Copy, FileDown, Focus, Grid3x3, Hand, Minus, Plus, SquareDashed, ZoomIn, ZoomOut,
+]);
+
 impl AssetSource for LovelyAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
@@ -67,7 +74,10 @@ impl AssetSource for LovelyAssets {
             "icons/cpu.svg" => Some(include_bytes!("../assets/icons/cpu.svg")),
             // Kit reports absent bundled icons as errors. Our AssetSource
             // contract lets callers try their own fallback on Ok(None).
-            _ => return gpui::assets::Assets.load(path).or(Ok(None)),
+            _ => return match MosaicIcons.load(path)? {
+                Some(svg) => Ok(Some(svg)),
+                None => gpui::assets::Assets.load(path).or(Ok(None)),
+            },
         };
         Ok(bytes.map(Cow::Borrowed))
     }
@@ -134,6 +144,15 @@ mod tests {
                 !trimmed.contains("currentColor"),
                 "{path} should avoid currentColor in favor of explicit #000000"
             );
+        }
+    }
+
+    #[test]
+    fn mosaic_tools_are_bundled_in_the_host() {
+        let icons = MosaicIcons.list("").unwrap();
+        assert!(icons.len() >= 15);
+        for path in icons {
+            assert!(!LovelyAssets.load(&path).unwrap().unwrap().is_empty());
         }
     }
 
