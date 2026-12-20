@@ -697,7 +697,7 @@ pub fn render_settings_modal(
     let version_pill_text = format!("v{CURRENT_VERSION}");
     let repo_slug = format!("{GITHUB_OWNER}/{GITHUB_REPO}");
     let repo_display = format!("github.com/{repo_slug}");
-    let about_meta = format!("MIT License · Rust + GPUI · {repo_slug}");
+    let about_meta = format!("LovelyPic Custom License · Rust + GPUI · {repo_slug}");
     let settings_path_tip: SharedString = settings_file_path().display().to_string().into();
     let tip_theme = theme;
 

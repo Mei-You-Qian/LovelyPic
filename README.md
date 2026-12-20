@@ -13,7 +13,7 @@
   <a href="https://github.com/Tokeii0/LovelyPic/releases/latest"><img src="https://img.shields.io/github/v/release/Tokeii0/LovelyPic?style=flat-square&amp;color=f472b6" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/Windows-x64-0078d4?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Rust-GPUI-6366f1?style=flat-square" alt="Rust + GPUI" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-LovelyPic%20Custom-f59e0b?style=flat-square" alt="LovelyPic Custom License" /></a>
 </p>
 
 ## 下载与升级
@@ -264,6 +264,6 @@ cargo test --locked --release -p lovelypic offline_batch_scan -- --ignored --noc
 
 ---
 
-## 开源协议 / License
+## 许可证 / License
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目采用自定义许可证 [LovelyPic Custom License](LICENSE) 发布（基于 MIT 条款，额外禁止 Anthropic 旗下任何人员及任何模型拉取、开发或修改本项目）。

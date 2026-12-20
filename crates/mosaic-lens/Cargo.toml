@@ -2,6 +2,7 @@
 name = "lovelypic-mosaic"
 version.workspace = true
 edition = "2024"
+license-file.workspace = true
 description = "Local glyph matching with optional AI ranking for pixelated text puzzles"
 publish = false
 

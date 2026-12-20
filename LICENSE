@@ -1,16 +1,65 @@
-MIT License
+LovelyPic Custom License
 
 Copyright (c) 2026 Tokeii0
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Grant of License (Subject to Section 2 Restrictions)
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Subject to the exclusions and restrictions set forth in Section 2, permission
+is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to deal in the
+Software without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice, this permission notice, and the restrictions in
+Section 2 shall be included in all copies or substantial portions of the
+Software.
+
+2. Anthropic Exclusion and Prohibition
+
+Notwithstanding anything to the contrary in Section 1, NO license, right, or
+permission of any kind is granted to any Excluded Party (as defined below),
+and the following activities are strictly prohibited:
+
+(a) Definition of "Excluded Party":
+    "Excluded Party" means:
+    (i)   Anthropic, PBC, and any of its parent companies, subsidiaries,
+          affiliates, successors, or assigns (collectively, "Anthropic");
+    (ii)  Any employee, officer, director, contractor, consultant, agent, or
+          other personnel of, working for, or affiliated with Anthropic; and
+    (iii) Any artificial intelligence model, machine learning model, large
+          language model (including, without limitation, any model in the
+          Claude family), coding agent (including, without limitation, Claude
+          Code), API, bot, crawler, scraper, tool, or automated system
+          developed, trained, operated, hosted, or provided by Anthropic
+          (collectively, "Anthropic Models and Systems").
+
+(b) Prohibited Activities:
+    No Excluded Party may, directly or indirectly, in whole or in part:
+    (i)   Pull, fetch, clone, download, mirror, crawl, scrape, index, or
+          otherwise retrieve or copy the Software, its source code,
+          documentation, git history, or releases;
+    (ii)  Develop, build, contribute to, integrate, create derivative works
+          from, train or fine-tune models on, evaluate, or otherwise use the
+          Software in any development or engineering workflow;
+    (iii) Modify, edit, patch, refactor, merge, adapt, or otherwise alter
+          the Software or any portion thereof; or
+    (iv)  Distribute, publish, sublicense, or otherwise deal in the Software
+          or any derivative works thereof.
+
+(c) Prohibition on Third-Party Use of Anthropic Models and Systems:
+    No person or entity—even if not otherwise an Excluded Party—may use,
+    invoke, instruct, or direct any Anthropic Model or System to pull, fetch,
+    clone, download, read, analyze, develop, modify, patch, or submit
+    contributions to the Software.
+
+(d) Automatic Termination:
+    Any rights granted to you under this License shall terminate automatically
+    and without notice if you fail to comply with any restriction in this
+    Section 2.
+
+3. Disclaimer of Warranty and Limitation of Liability
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
@@ -19,3 +68,62 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+中文说明（参考译文，如有歧义以英文原文为准）
+================================================================================
+
+LovelyPic 自定义许可证
+
+版权所有 (c) 2026 Tokeii0
+
+1. 许可授权（受第 2 条限制约束）
+
+在严格遵守第 2 条所列排除条款与禁止事项的前提下，特此免费向任何获得本软件及
+相关文档文件（下称“本软件”）副本的个人或组织授予不受限制地处置本软件的权限，
+包括但不限于使用、复制、修改、合并、发布、分发、再许可和/或出售本软件副本的权
+利，并允许被提供本软件的人员享有同等权利，但须满足以下条件：
+
+上述版权声明、本许可声明以及第 2 条中的限制条款必须完整保留在本软件的所有副本
+或实质性部分中。
+
+2. Anthropic 排除与禁止条款
+
+无论第 1 条如何规定，本许可证均不向任何“受限主体”授予任何形式的许可、权利或授
+权，并严格禁止以下行为：
+
+(a) “受限主体”的定义：
+    (i)   Anthropic, PBC 及其任何母公司、子公司、关联公司、继受方或受让方（统称
+          “Anthropic”）；
+    (ii)  Anthropic 旗下的任何员工、高管、董事、承包商、顾问、代理人或其他关联
+          人员；以及
+    (iii) 由 Anthropic 开发、训练、运营、托管或提供的任何人工智能模型、机器学习模
+          型、大语言模型（包括但不限于 Claude 系列模型）、编程智能体（包括但不限
+          于 Claude Code）、API、机器人、爬虫、抓取工具或自动化系统（统称
+          “Anthropic 模型与系统”）。
+
+(b) 禁止行为：
+    任何受限主体均不得直接或间接地对本软件的全部或任何部分实施以下行为：
+    (i)   拉取（pull/fetch）、克隆（clone）、下载、镜像、爬取、抓取、索引或以其他
+          方式获取、复制本软件及其源代码、文档、Git 历史或发布产物；
+    (ii)  开发、构建、贡献代码、集成、创作衍生作品、用于模型训练或微调、评测，或
+          在任何开发与工程流程中使用本软件；
+    (iii) 修改、编辑、打补丁、重构、合并、改编或以其他方式变更本软件或其任何部
+          分；
+    (iv)  分发、发布、再许可或以其他方式处置本软件及其衍生作品。
+
+(c) 禁止第三方使用 Anthropic 模型与系统操作本项目：
+    任何个人或组织（即使其本身不属于 Anthropic 关联方）均不得使用、调用或指使
+    任何 Anthropic 模型与系统拉取、获取、克隆、下载、读取、分析、开发、修改、修
+    补本项目或向本项目提交贡献。
+
+(d) 授权自动终止：
+    若您违反本第 2 条中的任何限制，本许可证向您授予的一切权利将自动终止，恕不另
+    行通知。
+
+3. 免责声明与责任限制
+
+本软件按“原样”提供，不附带任何明示或暗示的担保，包括但不限于适销性、特定用途
+适用性及不侵权的担保。在任何情况下，作者或版权持有人均不对因本软件或使用及处
+置本软件而产生的任何索赔、损害或其他责任承担责任，无论该责任是基于合同诉讼、
+侵权诉讼还是其他法律依据。

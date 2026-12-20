@@ -11,7 +11,7 @@ members = [
 edition = "2021"
 version = "0.0.9"
 authors = ["Tokeii0"]
-license = "MIT"
+license-file = "LICENSE"
 repository = "https://github.com/Tokeii0/LovelyPic"
 homepage = "https://github.com/Tokeii0/LovelyPic"
 
