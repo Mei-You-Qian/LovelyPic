@@ -34,6 +34,7 @@ pub use ai_detect::{
 pub use authenticity::{
     analyze_authenticity_generic, analyze_authenticity_png, export_authenticity_report_html,
     export_authenticity_report_json, fuse_authenticity_ensemble, fuse_authenticity_neural,
+    preferred_generation_time,
     has_screenshot_metadata, is_screenshot_filename, parse_timestamp_to_epoch_secs,
     refresh_authenticity_ela, AuthenticityReport, AuthenticityVerdict, ContradictionFinding,
     ContradictionSeverity, EvidenceTier, FileContextHint, PillarStatus, PillarSummary,

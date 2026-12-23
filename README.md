@@ -219,9 +219,12 @@ python scripts/gpui_mosaic.py
 .\lovelypic-cli.exe qr-repair --out repaired.png damaged.png
 .\lovelypic-cli.exe report --out report.docx a.jpg b.png
 .\lovelypic-cli.exe ai --recommended --heatmap heat.png photo.jpg
+.\lovelypic-cli.exe c2pa 1.mp4 3.jpg 5.png
 ```
 
 `ai` 复用桌面端缓存的 ONNX 运行库、模型和 YuNet 人脸定位模型（也可用 `LOVELY_PIC_MODELS_DIR` 或 `--data-dir` 指定目录），在本地输出各模型分数、联合判定与融合后的真伪结论；`--heatmap` 将神经局部热图另存为新的 PNG。运行时未安装会在 JSON 中给出明确错误。
+
+`c2pa` 检查 PNG、JPEG、WebP 和 MP4（ISO-BMFF `uuid` 盒）中的 C2PA 内容凭据，输出清单、哈希状态和 JSON 式伪造清单的载荷（签名者、instruction 文本、URL、IP）。`scan` 的 `authenticity` 中也会包含 `preferred_time`（生成时间优先取 XMP）和 `c2pa_extra_payloads`。
 
 `decode` 使用 rxing 读取二维码、Data Matrix、Aztec、PDF417 和一维条码等，输出 JSON。`--deep` 会额外扫描颜色通道和位平面。遇到融入插画的艺术码，请在桌面端使用「增强扫码」调用 OpenCV 微信模型。
 

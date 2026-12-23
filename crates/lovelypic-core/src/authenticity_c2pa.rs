@@ -938,7 +938,8 @@ pub struct JumbfBox {
     pub children: Vec<JumbfBox>,
 }
 
-/// Extracts JUMBF bytes and exact byte exclusion ranges from PNG (`caBX`), JPEG (`APP11`), or WebP (`C2PA`/`JUMB`/`caBX`).
+/// Extracts JUMBF bytes and exact byte exclusion ranges from PNG (`caBX`), JPEG (`APP11`),
+/// WebP (`C2PA`/`JUMB`/`caBX`), or MP4/ISO-BMFF (`uuid` JUMBF box).
 pub fn extract_jumbf_from_container(raw_bytes: &[u8]) -> Option<ExtractedJumbfContainer> {
     if raw_bytes.len() >= 8 && raw_bytes[0..8] == PNG_SIG {
         return extract_jumbf_from_png(raw_bytes);
@@ -949,7 +950,108 @@ pub fn extract_jumbf_from_container(raw_bytes: &[u8]) -> Option<ExtractedJumbfCo
     if raw_bytes.len() >= 12 && &raw_bytes[0..4] == b"RIFF" && &raw_bytes[8..12] == b"WEBP" {
         return extract_jumbf_from_webp(raw_bytes);
     }
+    if raw_bytes.len() >= 12 && &raw_bytes[4..8] == b"ftyp" {
+        return extract_jumbf_from_mp4(raw_bytes);
+    }
     None
+}
+
+/// C2PA JUMBF `uuid` box user type in ISO-BMFF files (ISO/IEC 19566-5: D8FEC3D6-1B0E-483C-9297-5828877EC481).
+const C2PA_BMFF_JUMBF_UUID: [u8; 16] = [
+    0xd8, 0xfe, 0xc3, 0xd6, 0x1b, 0x0e, 0x48, 0x3c, 0x92, 0x97, 0x58, 0x28, 0x87, 0x7e, 0xc4, 0x81,
+];
+
+fn extract_jumbf_from_mp4(raw: &[u8]) -> Option<ExtractedJumbfContainer> {
+    let mut pos = 0usize;
+    let mut box_index = 0usize;
+    let mut jumbf_bytes = Vec::new();
+    let mut envelope_ranges = Vec::new();
+    let mut payload_ranges = Vec::new();
+    let mut first_index = None;
+    let mut count = 0usize;
+    while pos + 8 <= raw.len() {
+        let size32 = u32::from_be_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]);
+        let box_type = &raw[pos + 4..pos + 8];
+        let (header, size) = match size32 {
+            0 => (8usize, (raw.len() - pos) as u64),
+            1 => {
+                if pos + 16 > raw.len() {
+                    break;
+                }
+                let mut bytes = [0u8; 8];
+                bytes.copy_from_slice(&raw[pos + 8..pos + 16]);
+                (16usize, u64::from_be_bytes(bytes))
+            }
+            n => (8usize, u64::from(n)),
+        };
+        let Ok(size_usize) = usize::try_from(size) else { break };
+        if size < header as u64 {
+            break;
+        }
+        let Some(end) = pos.checked_add(size_usize) else { break };
+        if end > raw.len() {
+            break;
+        }
+        if box_type == b"uuid" && end >= pos + header + 16 {
+            let user_start = pos + header;
+            if &raw[user_start..user_start + 16] == &C2PA_BMFF_JUMBF_UUID[..] {
+                let payload = &raw[user_start + 16..end];
+                let mut found = None;
+                if payload.len() > 12 {
+                    for i in 4..payload.len() - 8 {
+                        if &payload[i..i + 4] == b"jumb" {
+                            let start = i - 4;
+                            let len = u32::from_be_bytes([
+                                payload[start],
+                                payload[start + 1],
+                                payload[start + 2],
+                                payload[start + 3],
+                            ]) as usize;
+                            if len >= 16
+                                && start
+                                    .checked_add(len)
+                                    .is_some_and(|box_end| box_end <= payload.len())
+                            {
+                                found = Some((start, len));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some((start, len)) = found {
+                    let data_start = user_start + 16 + start;
+                    if jumbf_bytes.len().saturating_add(len) <= MAX_JUMBF_BYTES {
+                        jumbf_bytes.extend_from_slice(&raw[data_start..data_start + len]);
+                    }
+                    envelope_ranges.push(ByteRange {
+                        start: pos as u64,
+                        length: size,
+                    });
+                    payload_ranges.push(ByteRange {
+                        start: data_start as u64,
+                        length: len as u64,
+                    });
+                    if first_index.is_none() {
+                        first_index = Some(box_index);
+                    }
+                    count += 1;
+                }
+            }
+        }
+        pos = end;
+        box_index += 1;
+    }
+    if count == 0 || jumbf_bytes.is_empty() {
+        return None;
+    }
+    Some(ExtractedJumbfContainer {
+        container_format: "MP4".to_owned(),
+        jumbf_bytes,
+        envelope_ranges,
+        payload_ranges,
+        chunk_or_segment_index: first_index,
+        segments_reassembled: count,
+    })
 }
 
 fn extract_jumbf_from_png(raw: &[u8]) -> Option<ExtractedJumbfContainer> {
@@ -3741,6 +3843,18 @@ const PLATFORM_RULES: &[PlatformRule] = &[
                 require_ai_context: false,
             },
             PlatformPattern {
+                keyword: "gpt-image",
+                strength: SignatureStrength::Strong,
+                require_word_boundary: false,
+                require_ai_context: false,
+            },
+            PlatformPattern {
+                keyword: "gpt image",
+                strength: SignatureStrength::Strong,
+                require_word_boundary: false,
+                require_ai_context: false,
+            },
+            PlatformPattern {
                 keyword: "gpt-4o",
                 strength: SignatureStrength::Strong,
                 require_word_boundary: false,
@@ -3992,9 +4106,12 @@ pub fn detect_extended_platform_signatures(
                     continue;
                 };
 
-                let should_insert = best_by_platform
-                    .get(rule.id)
-                    .is_none_or(|prev| pat.strength > prev.strength);
+                let priority = platform_source_priority(source_field);
+                let should_insert = best_by_platform.get(rule.id).is_none_or(|prev| {
+                    pat.strength > prev.strength
+                        || (pat.strength == prev.strength
+                            && priority > platform_source_priority(&prev.source_field))
+                });
 
                 if should_insert {
                     let snippet = extract_context_snippet(raw_text, &lower_text, pos, pat.keyword.len());
@@ -4036,7 +4153,45 @@ pub fn detect_extended_platform_signatures(
         }
     }
     results.sort_by(|a, b| b.strength.cmp(&a.strength));
+    // A generator field (Software, CreatorTool, prompt parameters) outranks a Comment or
+    // Description field: when the two disagree, drop the weaker hit from another platform.
+    let authoritative: std::collections::HashSet<String> = results
+        .iter()
+        .filter(|hit| platform_source_priority(&hit.source_field) >= 2)
+        .map(|hit| hit.platform_id.clone())
+        .collect();
+    if !authoritative.is_empty() {
+        results.retain(|hit| {
+            platform_source_priority(&hit.source_field) > 0
+                || authoritative.contains(&hit.platform_id)
+        });
+    }
     results
+}
+
+/// How strongly a metadata field names the actual generation tool.
+fn platform_source_priority(source_field: &str) -> u8 {
+    let field = source_field.to_ascii_lowercase();
+    if field.contains("software")
+        || field.contains("creatortool")
+        || field.contains("originatingprogram")
+    {
+        3
+    } else if field.contains("parameters")
+        || field.contains("workflow")
+        || field.contains(":prompt")
+        || field.contains("claim_generator")
+    {
+        2
+    } else if field.contains("comment")
+        || field.contains("description")
+        || field.contains("caption")
+        || field.contains("usercomment")
+    {
+        0
+    } else {
+        1
+    }
 }
 
 fn has_ai_context(lower_source: &str, lower_text: &str) -> bool {

@@ -1054,6 +1054,18 @@ fn detect_extended_text_ai_tools(
                 idx,
             );
         }
+        if kw == "software"
+            && (txt_low.contains("gpt image")
+                || txt_low.contains("gpt-image")
+                || txt_low.contains("dall-e")
+                || txt_low.contains("chatgpt"))
+        {
+            push(
+                txt,
+                format!("文本块 `{}` 的软件字段为 {}", entry.keyword, txt),
+                idx,
+            );
+        }
         if txt_low.contains("draw things")
             && matches!(
                 kw.as_str(),

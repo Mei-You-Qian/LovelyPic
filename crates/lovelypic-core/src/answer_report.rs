@@ -594,6 +594,14 @@ fn report_details(report: &AuthenticityReport, zh: bool) -> Vec<(String, String)
         ));
     }
     add("文件格式", "File format", &format);
+    if let Some((stamp, label_zh, label_en)) = crate::authenticity::preferred_generation_time(report) {
+        let source = text(zh, &label_zh, &label_en);
+        add(
+            "生成时间（优先 XMP）",
+            "Generation time (XMP preferred)",
+            &format!("{stamp} · {source}"),
+        );
+    }
     let sep = text(zh, "；", "; ");
     let mut times = Vec::new();
     for event in &report.timeline {

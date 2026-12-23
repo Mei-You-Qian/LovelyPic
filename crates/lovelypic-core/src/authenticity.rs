@@ -4027,6 +4027,47 @@ pub fn analyze_authenticity_generic(
 
 /// Fuses an offline ONNX neural detector result into an existing `AuthenticityReport`
 /// and refreshes cross-check contradictions, provenance chain, pillar statuses, and verdict.
+/// Chooses the most authoritative documented time for an image.
+///
+/// When XMP creation/modification times conflict with EXIF or container times, the XMP time
+/// is treated as authoritative (a common convention for authenticity exercises). Returns
+/// `(timestamp, source_label_zh, source_label_en)`.
+pub fn preferred_generation_time(report: &AuthenticityReport) -> Option<(String, String, String)> {
+    let find = |key: &str| {
+        report
+            .timeline
+            .iter()
+            .find(|event| event.source_key == key && !event.timestamp_raw.trim().is_empty())
+    };
+    let chosen = find("xmp_create")
+        .or_else(|| find("xmp_modify"))
+        .or_else(|| {
+            report
+                .timeline
+                .iter()
+                .find(|event| event.source_key.starts_with("c2pa") && !event.timestamp_raw.trim().is_empty())
+        })
+        .or_else(|| find("exif_original"))
+        .or_else(|| find("exif_create"))
+        .or_else(|| find("png_time"))
+        .or_else(|| find("exif_modify"))
+        .or_else(|| {
+            report
+                .timeline
+                .iter()
+                .find(|event| {
+                    !event.source_key.starts_with("os_") && !event.timestamp_raw.trim().is_empty()
+                })
+        });
+    chosen.map(|event| {
+        (
+            event.timestamp_raw.trim().to_string(),
+            event.source_label_zh.clone(),
+            event.source_label_en.clone(),
+        )
+    })
+}
+
 pub fn fuse_authenticity_neural(report: &mut AuthenticityReport, neural: NeuralModelResult) {
     report.neural_ensemble = None;
     fuse_neural_result(&mut report.ai_report, neural);

@@ -213,6 +213,7 @@ fn scan_one(path: &str, options: &Options, index: usize, phrase: &str) -> Result
             "evidence":report.ai_report.evidence,"pillars":report.pillars,"tools":report.tool_fingerprints,
             "contradictions":report.contradictions,"timeline":report.timeline,
             "scores":{"ela":report.ela.anomaly_score,"copy_move":report.copy_move.anomaly_score,"block_grid":report.block_grid.anomaly_score},
+            "preferred_time":lovelypic_core::preferred_generation_time(&report).map(|(stamp,zh_label,en_label)| json!({"timestamp":stamp,"source_zh":zh_label,"source_en":en_label})),
             "c2pa_extra_payloads":lovelypic_core::inspect_c2pa_extra_payloads(&image.raw)
         }
     }))
@@ -467,4 +468,37 @@ pub fn qr_repair(options: &Options) -> Result<Value, String> {
         "version": result.version, "changed_modules": result.changed_modules.len(),
         "verified": !result.decoded.is_empty(), "codes": result.decoded
     }))
+}
+
+/// Checks one or more files (PNG, JPEG, WebP, MP4 or anything else) for C2PA credentials.
+pub fn c2pa(options: &Options) -> Result<Value, String> {
+    let files = options.images()?;
+    let mut results = Vec::new();
+    for path in files {
+        let raw = crate::load::read_input(Path::new(path))?;
+        let report = lovelypic_core::analyze_c2pa_bytes(&raw);
+        let extra = lovelypic_core::inspect_c2pa_extra_payloads(&raw);
+        results.push(json!({
+            "file": path,
+            "bytes": raw.len(),
+            "container_format": report.container_format,
+            "has_jumbf": report.has_jumbf,
+            "has_xmp_c2pa": report.has_xmp_c2pa,
+            "has_ai_action": report.has_ai_action,
+            "detected_generators": report.detected_generators,
+            "digital_source_types": report.digital_source_types,
+            "hash_status": report.hash_status,
+            "summary_zh": report.summary_zh,
+            "summary_en": report.summary_en,
+            "active_manifest": report.active_manifest,
+            "manifests": report.manifests,
+            "warnings": report.warnings,
+            "extra_payloads": extra,
+        }));
+    }
+    Ok(if results.len() == 1 {
+        results.remove(0)
+    } else {
+        json!({"files": results})
+    })
 }

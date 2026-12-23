@@ -29,6 +29,7 @@ Local images: PNG, JPEG, WebP, BMP, GIF, TIFF. Outputs must be new files.
   ai [--model ID|recommended|all] [--backend auto|cpu|cuda|directml] [--tta]
      [--heatmap OUT.png] IMAGE...
                                             Local ONNX model scoring and heatmap export
+  c2pa FILE...                             C2PA manifests and payloads in PNG/JPEG/WebP/MP4 files
   tools OPERATION [ARGS...] [--out FILE]   Local utilities (tools help for operations)
 
 LSB SPEC: bN,CHANNELS[,PACK[,SCAN]] (default b1,rgb,lsb,xy)
@@ -125,6 +126,7 @@ fn run(command: &str, options: &Options) -> Result<Option<Value>, String> {
         "qr-repair" => commands::qr_repair(options),
         "report" => report::report(options),
         "ai" => ai::ai(options),
+        "c2pa" => commands::c2pa(options),
         "tools" => tools::run(options),
         _ => Err(format!(
             "Unknown command `{command}`. Run lovelypic-cli --help"
