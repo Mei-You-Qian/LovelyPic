@@ -1,4 +1,5 @@
 //! Headless local image analysis. Except for help and raw streams, stdout is one JSON object.
+mod ai;
 mod commands;
 mod load;
 mod report;
@@ -25,6 +26,9 @@ Local images: PNG, JPEG, WebP, BMP, GIF, TIFF. Outputs must be new files.
   qr-repair --out FILE IMAGE               Repair one QR, save PNG and report verification
   report [--layout single|per-image] --out PATH [--title PREFIX] IMAGE...
                                             Single DOCX file (default) or per-image directory
+  ai [--model ID|recommended|all] [--backend auto|cpu|cuda|directml] [--tta]
+     [--heatmap OUT.png] IMAGE...
+                                            Local ONNX model scoring and heatmap export
   tools OPERATION [ARGS...] [--out FILE]   Local utilities (tools help for operations)
 
 LSB SPEC: bN,CHANNELS[,PACK[,SCAN]] (default b1,rgb,lsb,xy)
@@ -38,6 +42,10 @@ LSB SPEC: bN,CHANNELS[,PACK[,SCAN]] (default b1,rgb,lsb,xy)
 --deep scans additional barcode variants, including channels and bit planes.
 scan checks JPEG for F5 traces and JPEG/BMP for a steghide header.
 --steghide-stdin reads one UTF-8 passphrase line for the batch (default empty).
+ai runs the local ONNX models cached by the desktop app (or LOVELY_PIC_MODELS_DIR).
+  --model: preset id, comma list, recommended or all; default: recommended if cached, else all cached.
+  --heatmap writes the neural local heatmap overlay as a new PNG (single image only).
+  --data-dir DIR uses models under DIR/models for this run.
 --en selects English analysis/report text. --compact prints single-line JSON.
 -- ends options. -h/--help shows usage. --version prints the version.
 Errors exit 1 with JSON (stderr for raw stdout). Earlier new files may remain.
@@ -46,6 +54,7 @@ Examples:
   lovelypic-cli decode --deep code.png
   lovelypic-cli lsb image.png b1,r,msb,xy --raw --out bits.bin
   lovelypic-cli report --layout per-image --out reports a.jpg b.png
+  lovelypic-cli ai --recommended --heatmap heat.png photo.jpg
 ";
 
 fn main() -> ExitCode {
@@ -115,6 +124,7 @@ fn run(command: &str, options: &Options) -> Result<Option<Value>, String> {
         "repair" => commands::repair(options),
         "qr-repair" => commands::qr_repair(options),
         "report" => report::report(options),
+        "ai" => ai::ai(options),
         "tools" => tools::run(options),
         _ => Err(format!(
             "Unknown command `{command}`. Run lovelypic-cli --help"
@@ -172,10 +182,12 @@ impl Options {
                 (_, "en" | "compact")
                 | ("scan" | "decode", "deep")
                 | ("scan", "steghide-stdin")
+                | ("ai", "all" | "recommended" | "tta")
                 | ("lsb", "raw") => false,
                 ("lsb" | "scan", "extract")
                 | ("lsb", "max-bytes")
                 | ("report", "layout" | "title")
+                | ("ai", "model" | "backend" | "heatmap" | "data-dir")
                 | (
                     "lsb" | "planes" | "height" | "repair" | "qr-repair" | "report" | "tools",
                     "out",

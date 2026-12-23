@@ -211,6 +211,7 @@ fn main() {
     let startup_options = parse_startup_options(std::env::args().skip(1));
     if let Some(dir) = startup_options.data_dir.as_ref() {
         data_paths::set_data_dir_override(dir.clone());
+        lovelypic_ai::set_data_dir_override(dir.clone());
     }
 
     gpui::application()

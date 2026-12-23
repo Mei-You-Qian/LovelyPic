@@ -292,3 +292,18 @@ fn deep_qr_and_finder_repair() {
     assert_eq!(decoded["images"][0]["codes"][0]["text"], "LOCAL");
     c.reject(&["qr-repair", "broken.png", "--out", "broken.png"]);
 }
+
+#[test]
+fn ai_command_errors_and_options() {
+    let c = Case::new();
+    let out = c.run(&["ai", "in.png", "--data-dir", "empty-models", "--compact"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let msg = v["error"].as_str().unwrap();
+    assert!(msg.contains("模型") || msg.contains("model"), "{msg}");
+    c.reject(&["ai", "--bogus", "in.png"]);
+    c.reject(&["ai", "--backend", "tpu", "in.png"]);
+    c.reject(&["ai", "--heatmap", "h.png", "in.png", "in.png"]);
+    let help = c.run(&["--help"]);
+    assert!(String::from_utf8(help.stdout).unwrap().contains("ai [--model"));
+}

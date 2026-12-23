@@ -4443,6 +4443,7 @@ dependencies = [
  "image",
  "lovely-ws-gpui",
  "lovely-ws-proto",
+ "lovelypic-ai",
  "lovelypic-core",
  "lovelypic-mosaic",
  "memchr",
@@ -4458,11 +4459,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "lovelypic-ai"
+version = "0.0.9"
+dependencies = [
+ "bytemuck",
+ "flate2",
+ "image",
+ "lovelypic-core",
+ "ort",
+ "serde",
+ "serde_json",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "lovelypic-cli"
 version = "0.0.9"
 dependencies = [
  "base64 0.22.1",
  "image",
+ "lovelypic-ai",
  "lovelypic-core",
  "serde_json",
 ]

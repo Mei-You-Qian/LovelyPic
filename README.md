@@ -218,7 +218,10 @@ python scripts/gpui_mosaic.py
 .\lovelypic-cli.exe decode --deep code.png
 .\lovelypic-cli.exe qr-repair --out repaired.png damaged.png
 .\lovelypic-cli.exe report --out report.docx a.jpg b.png
+.\lovelypic-cli.exe ai --recommended --heatmap heat.png photo.jpg
 ```
+
+`ai` 复用桌面端缓存的 ONNX 运行库、模型和 YuNet 人脸定位模型（也可用 `LOVELY_PIC_MODELS_DIR` 或 `--data-dir` 指定目录），在本地输出各模型分数、联合判定与融合后的真伪结论；`--heatmap` 将神经局部热图另存为新的 PNG。运行时未安装会在 JSON 中给出明确错误。
 
 `decode` 使用 rxing 读取二维码、Data Matrix、Aztec、PDF417 和一维条码等，输出 JSON。`--deep` 会额外扫描颜色通道和位平面。遇到融入插画的艺术码，请在桌面端使用「增强扫码」调用 OpenCV 微信模型。
 

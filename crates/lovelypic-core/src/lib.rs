@@ -42,10 +42,12 @@ pub use authenticity::{
 };
 pub use authenticity_c2pa::{
     analyze_c2pa_bytes, analyze_c2pa_full, decode_cbor, decode_cbor_prefix,
+    inspect_c2pa_extra_payloads,
     detect_extended_platform_signatures, extract_jumbf_from_container, hex_encode,
     parse_cose_sign1_certificate, parse_jumbf_boxes, probe_invisible_watermark_dwtdct, sha256,
     sha384, sha512, ByteRange, C2paActionItem, C2paCertificateInfo, C2paFullReport,
-    C2paGeneratorInfo, C2paHashStatus, C2paIngredientItem, C2paManifestDetail, CborError,
+    C2paExtraPayload, C2paGeneratorInfo, C2paHashStatus, C2paIngredientItem,
+    C2paManifestDetail, CborError,
     CborValue, ExtractedJumbfContainer, InvisibleWatermarkFinding, JumbfBox, JumbfDesc,
     PlatformRegion, PlatformSignatureHit, Sha256Hasher, Sha384Hasher, Sha512Hasher,
     SignatureStrength, WatermarkConfidenceTier,

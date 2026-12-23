@@ -212,7 +212,8 @@ fn scan_one(path: &str, options: &Options, index: usize, phrase: &str) -> Result
             "has_hard_evidence":report.ai_report.has_hard_evidence,"detected_tools":report.ai_report.detected_tools,
             "evidence":report.ai_report.evidence,"pillars":report.pillars,"tools":report.tool_fingerprints,
             "contradictions":report.contradictions,"timeline":report.timeline,
-            "scores":{"ela":report.ela.anomaly_score,"copy_move":report.copy_move.anomaly_score,"block_grid":report.block_grid.anomaly_score}
+            "scores":{"ela":report.ela.anomaly_score,"copy_move":report.copy_move.anomaly_score,"block_grid":report.block_grid.anomaly_score},
+            "c2pa_extra_payloads":lovelypic_core::inspect_c2pa_extra_payloads(&image.raw)
         }
     }))
 }

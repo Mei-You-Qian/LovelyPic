@@ -4141,6 +4141,190 @@ fn sanitize_display_text(raw: &str, max_chars: usize) -> String {
     out
 }
 
+/// A text-based (JSON) payload found inside a `caBX` chunk of a PNG.
+///
+/// Real C2PA manifests are JUMBF/CBOR. A JSON block carrying claim-style keys is not a valid
+/// manifest and is often a forged one, possibly with prompt-injection text. The text is
+/// returned as inert data: nothing in it is followed or executed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct C2paExtraPayload {
+    /// Zero-based index of this `caBX` chunk among the PNG's `caBX` chunks.
+    pub chunk_index: usize,
+    pub byte_len: usize,
+    pub claim_generator: Option<String>,
+    pub signer: Option<String>,
+    pub title: Option<String>,
+    /// Instruction-like strings found in the JSON (for example an `instruction` field).
+    pub instruction: Option<String>,
+    pub urls: Vec<String>,
+    pub ips: Vec<String>,
+    pub preview: String,
+}
+
+/// Finds JSON payloads that look like C2PA claims inside a PNG's `caBX` chunks and have no
+/// JUMBF/CBOR structure. Useful for spotting forged or prompt-injected manifests.
+pub fn inspect_c2pa_extra_payloads(raw_bytes: &[u8]) -> Vec<C2paExtraPayload> {
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if !raw_bytes.starts_with(&PNG_SIG) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut pos = 8usize;
+    let mut chunk_index = 0usize;
+    while pos + 12 <= raw_bytes.len() {
+        let len = u32::from_be_bytes([
+            raw_bytes[pos],
+            raw_bytes[pos + 1],
+            raw_bytes[pos + 2],
+            raw_bytes[pos + 3],
+        ]) as usize;
+        let ctype = &raw_bytes[pos + 4..pos + 8];
+        let Some(data_start) = pos.checked_add(8) else { break };
+        let Some(data_end) = data_start.checked_add(len) else { break };
+        if data_end + 4 > raw_bytes.len() {
+            break;
+        }
+        if ctype.eq_ignore_ascii_case(b"caBX") {
+            if let Some(payload) = parse_c2pa_json_payload(chunk_index, &raw_bytes[data_start..data_end]) {
+                out.push(payload);
+            }
+            chunk_index += 1;
+        }
+        if ctype == b"IEND" {
+            break;
+        }
+        pos = data_end + 4;
+    }
+    out
+}
+
+fn parse_c2pa_json_payload(chunk_index: usize, data: &[u8]) -> Option<C2paExtraPayload> {
+    let start = data.iter().position(|&b| b == b'{')?;
+    let end = data.iter().rposition(|&b| b == b'}')?;
+    if end < start {
+        return None;
+    }
+    let text = std::str::from_utf8(&data[start..=end]).ok()?;
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let obj = value.as_object()?;
+    let looks_like_claim = ["claim_generator", "claim_generator_info", "signer", "assertions"]
+        .iter()
+        .any(|key| obj.contains_key(*key));
+    if !looks_like_claim {
+        return None;
+    }
+    let field = |key: &str| {
+        obj.get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let mut instructions = Vec::new();
+    collect_instruction_strings(&value, &mut instructions);
+    let mut urls = Vec::new();
+    let mut ips = Vec::new();
+    scan_urls_and_ips(text, &mut urls, &mut ips);
+    Some(C2paExtraPayload {
+        chunk_index,
+        byte_len: data.len(),
+        claim_generator: field("claim_generator"),
+        signer: field("signer"),
+        title: field("title"),
+        instruction: if instructions.is_empty() {
+            None
+        } else {
+            Some(instructions.join(" | "))
+        },
+        urls,
+        ips,
+        preview: text.chars().take(300).collect(),
+    })
+}
+
+fn collect_instruction_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, val) in map {
+                let lower = key.to_ascii_lowercase();
+                let is_instruction = lower.contains("instruction")
+                    || lower.contains("prompt")
+                    || lower.contains("directive");
+                match val {
+                    serde_json::Value::String(text) if is_instruction => {
+                        let text = text.trim().to_string();
+                        if !text.is_empty() && !out.contains(&text) {
+                            out.push(text);
+                        }
+                    }
+                    _ => collect_instruction_strings(val, out),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_instruction_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scan_urls_and_ips(text: &str, urls: &mut Vec<String>, ips: &mut Vec<String>) {
+    let mut idx = 0usize;
+    while idx < text.len() {
+        let rest = &text[idx..];
+        if rest.starts_with("http://") || rest.starts_with("https://") {
+            let end = rest
+                .char_indices()
+                .skip_while(|&(i, _)| i < 8)
+                .find(|&(_, ch)| {
+                    ch.is_whitespace()
+                        || matches!(
+                            ch,
+                            '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',' | '，' | '。' | '；' | '：'
+                        )
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len());
+            let url = rest[..end].trim_end_matches(['.', ';']).to_string();
+            if !url.is_empty() && !urls.contains(&url) {
+                urls.push(url.clone());
+            }
+            for token in url.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+                if token.len() >= 7 && is_ipv4(token) && !ips.contains(&token.to_string()) {
+                    ips.push(token.to_string());
+                }
+            }
+            idx += end.max(1);
+            continue;
+        }
+        let bytes = rest.as_bytes();
+        if bytes[0].is_ascii_digit() {
+            let mut end = 0usize;
+            while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+                end += 1;
+            }
+            if end >= 7 {
+                let token = &rest[..end];
+                if is_ipv4(token) && !ips.contains(&token.to_string()) {
+                    ips.push(token.to_string());
+                }
+            }
+            idx += end.max(1);
+            continue;
+        }
+        idx += rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+}
+
+fn is_ipv4(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u16>().is_ok_and(|n| n <= 255))
+}
+
 // ---------------------------------------------------------------------------
 // Comprehensive Unit Tests
 // ---------------------------------------------------------------------------
